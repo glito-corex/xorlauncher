@@ -1,0 +1,34 @@
+name: Build Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Compile (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Compiler en Release
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Publier le fichier EXE compilé
+        uses: actions/upload-artifact@v4
+        with:
+          name: corex-suite-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/corex-suite.exe
+          if-no-files-found: error
+          retention-days: 30
