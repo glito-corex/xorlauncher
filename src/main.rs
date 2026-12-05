@@ -8,15 +8,15 @@ use windows_sys::Win32::UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW};
 
-// Lien du bouton « Obtenir » d'Ultra Booster : mets ici ta page du store Edge si tu en as une.
+// Link opened by Ultra Booster's GET button: put your Edge Add-ons store page here if you have one.
 const EDGE_STORE: &str = "https://corexinstitut.netlify.app";
 const SITE: &str = "https://corexinstitut.netlify.app";
-const PLACEHOLDER: &str = "Rechercher des applications...";
-const CATS: [&str; 3] = ["Outils", "Jeux", "IA"];
+const PLACEHOLDER: &str = "Search apps...";
+const CATS: [&str; 3] = ["Tools", "Games", "AI"];
 
 macro_rules! g { ($a:expr) => { concat!("https://github.com/glito-corex/", $a) }; }
-/// Store = ouvre un lien (l'utilisateur télécharge lui-même) · Web = ouvre un site
-/// Setup = télécharge puis lance l'installateur · Zip / Exe = installe dans AppData + menu Démarrer
+/// Store = opens a link (the user installs it themselves) · Web = opens a website
+/// Setup = downloads then runs the installer · Zip / Exe = installs into AppData + Start menu
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Store, Web, Setup, Zip, Exe }
 struct App { name: &'static str, ver: &'static str, plat: &'static str, kind: Kind, cat: usize, gh: &'static str, dl: &'static str, desc: &'static str, more: &'static str }
@@ -39,7 +39,7 @@ const APPS: [App; 13] = [
   "A Windows app made for Minecraft players, with a blocky look inspired by the game.",""),
  app("Plants vs Zombies","1.0.0","Windows",Kind::Setup,1,g!("Plants-vs-Zombies"),g!("Plants-vs-Zombies/releases/download/v1.0.0/Plant-VS-Zombies.Setup.exe"),
   "The garden-defense game, as a desktop version. Install it and play, no browser needed.",""),
- app("Corex AI","Web","Navigateur",Kind::Web,2,g!("Corex-Aria"),"https://corexinstitut.netlify.app/corexai",
+ app("Corex AI","Web","Browser",Kind::Web,2,g!("Corex-Aria"),"https://corexinstitut.netlify.app/corexai",
   "An assistant that answers your questions, searches the internet and reads your images and files, plus an image generator. Available in the browser and as an app.",""),
  app("Corex Aria","1.2.0","Desktop, Android",Kind::Setup,2,g!("Corex-Aria"),g!("Corex-Aria/releases/download/v1.2.0/Corex.Aria.setup.exe"),
   "The assistant for desktop and Android. It helps you, does research and reads the files and images from Corex Nuage and Corex Aria img.",""),
@@ -63,10 +63,10 @@ enum E { H(&'static str, i32), I(usize, i32, i32) }
 struct St { scroll: i32, query: String, ph: bool, pins: Vec<usize>, hits: Vec<(RECT, Act)>, hover: Option<Act>, edit: isize, brush: isize, fonts: [isize; 6] }
 thread_local! { static ST: RefCell<St> = RefCell::new(St::default()); static SC: Cell<i32> = Cell::new(100); static BASE: Cell<i32> = Cell::new(100); static ZOOM: Cell<i32> = Cell::new(100); static BB: Cell<(isize, isize, i32, i32)> = Cell::new((0, 0, 0, 0)); static BGC: Cell<(isize, isize)> = Cell::new((0, 0)); }
 const Z: AtomicU8 = AtomicU8::new(0);
-static STATE: [AtomicU8; APPS.len()] = [Z; APPS.len()]; // 0 repos · 1 téléchargement · 2 installation · 3 échec
+static STATE: [AtomicU8; APPS.len()] = [Z; APPS.len()]; // 0 idle · 1 downloading · 2 installing · 3 failed
 static INST: AtomicU32 = AtomicU32::new(0);
 static HWND_G: AtomicIsize = AtomicIsize::new(0);
-static FOUND: Mutex<Vec<(usize, PathBuf)>> = Mutex::new(Vec::new()); // apps déjà installées + chemin à lancer
+static FOUND: Mutex<Vec<(usize, PathBuf)>> = Mutex::new(Vec::new()); // installed apps + path to launch
 static MANUAL: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
 static SCANNING: AtomicBool = AtomicBool::new(false);
 static ORIG_EDIT: AtomicIsize = AtomicIsize::new(0);
@@ -88,17 +88,34 @@ fn install_dir(a: &App) -> PathBuf { env("LOCALAPPDATA").join("Programs").join(a
 fn lnk_path(a: &App) -> PathBuf { env("APPDATA").join("Microsoft/Windows/Start Menu/Programs").join(format!("{}.lnk", a.name)) }
 fn q(p: &Path) -> String { p.to_string_lossy().replace('\'', "''") }
 fn norm(s: &str) -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect() }
+// Desktop / Downloads / Documents can be moved (OneDrive, localized names): ask Windows where they really are.
+fn expand(s: &str) -> String {
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]); let after = &rest[i + 1..];
+        match after.find('%') { Some(j) => { out.push_str(&std::env::var(&after[..j]).unwrap_or_default()); rest = &after[j + 1..]; } None => { out.push_str(&rest[i..]); rest = ""; break; } }
+    }
+    out.push_str(rest); out
+}
+fn user_folder(value: &str, fallback: &str) -> PathBuf {
+    let mut res = None;
+    unsafe {
+        let mut hk: HKEY = null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, wz("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders").as_ptr(), 0, KEY_READ, &mut hk) == 0 { res = reg_str(hk, value); RegCloseKey(hk); }
+    }
+    res.map(|s| PathBuf::from(expand(&s))).filter(|p| p.is_dir()).unwrap_or_else(|| env("USERPROFILE").join(fallback))
+}
 fn is_exe(p: &Path) -> bool { p.extension().map_or(false, |e| e.eq_ignore_ascii_case("exe")) }
-// Noms que Windows peut afficher pour une app : « Corex DeepSeek » est installée sous « DeepSeek » (dossier, exe, registre…).
-// En plus du nom complet, on accepte donc le nom sans « Corex » (exact, avec numéro de version éventuel).
+// Names Windows may show for an app: "Corex DeepSeek" is installed as "DeepSeek" (folder, exe, registry...).
+// So besides the full name, we also accept the name without "Corex" (exact match, optional version number).
 fn aliases(a: &App) -> Vec<String> {
     let k = norm(a.name); let mut v = vec![];
     if let Some(r) = k.strip_prefix("corex") { if r.len() >= 4 { v.push(r.to_string()); } }
     if a.name == "Corex DeepSeek" { v.push("deepseektauri".into()); }
     v
 }
-// À quelle app appartient ce nom ? La clé la plus longue gagne : « Corex Aria img » -> Aria img (pas Aria).
-// Les noms contenant setup / install / update… (installateurs, désinstallateurs) sont ignorés.
+// Which app does this name belong to? The longest key wins: "Corex Aria img" -> Aria img (not Aria).
+// Names containing setup / install / update... (installers, uninstallers) are ignored.
 fn owner(name: &str) -> Option<usize> {
     let n = norm(name); let mut best: Option<(usize, usize)> = None;
     for (i, a) in APPS.iter().enumerate() {
@@ -115,11 +132,11 @@ fn owner(name: &str) -> Option<usize> {
     }
     best.map(|b| b.0)
 }
-fn lnk_roots() -> Vec<PathBuf> { vec![env("APPDATA").join("Microsoft/Windows/Start Menu/Programs"), env("PROGRAMDATA").join("Microsoft/Windows/Start Menu/Programs"), env("USERPROFILE").join("Desktop"), env("PUBLIC").join("Desktop")] }
-// (dossier, descendre d'un niveau ? — pour Program Files\\Éditeur\\App)
+fn lnk_roots() -> Vec<PathBuf> { vec![env("APPDATA").join("Microsoft/Windows/Start Menu/Programs"), env("PROGRAMDATA").join("Microsoft/Windows/Start Menu/Programs"), user_folder("Desktop", "Desktop"), env("PUBLIC").join("Desktop")] }
+// (folder, whether to also look one level deeper — for Program Files\\Publisher\\App)
 fn dir_roots() -> Vec<(PathBuf, bool)> {
     vec![(env("LOCALAPPDATA").join("Programs"), true), (env("LOCALAPPDATA"), true), (env("ProgramFiles"), true), (env("ProgramW6432"), true), (env("ProgramFiles(x86)"), true), (PathBuf::from(format!("{}\\Programmes", std::env::var("SystemDrive").unwrap_or("C:".into()))), true),
-         (env("USERPROFILE").join("Downloads"), false), (env("USERPROFILE").join("Desktop"), false), (env("USERPROFILE").join("Documents"), false)]
+         (user_folder("{374DE290-123F-4565-9164-ACA4D7DD5E55}", "Downloads"), false), (user_folder("Desktop", "Desktop"), false), (user_folder("Personal", "Documents"), false)]
 }
 fn scan_lnk(dir: &Path, depth: u8, found: &mut Vec<Option<PathBuf>>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -156,7 +173,7 @@ fn exe_of(s: &str) -> Option<PathBuf> {
         else { match s.to_ascii_lowercase().find(".exe") { Some(i) => s[..i + 4].to_string(), None => s.split(',').next().unwrap_or("").to_string() } };
     let p = PathBuf::from(s); if p.exists() { Some(p) } else { None }
 }
-// « Programmes et fonctionnalités » : c'est là que Windows liste TOUTES les apps installées, où qu'elles soient (Program Files, autre disque…)
+// "Installed apps": this is where Windows lists ALL installed apps, wherever they are (Program Files, another drive...)
 fn reg_scan(found: &mut Vec<Option<PathBuf>>) { unsafe {
     for (root, view) in [(HKEY_LOCAL_MACHINE, 0x100u32), (HKEY_LOCAL_MACHINE, 0x200), (HKEY_CURRENT_USER, 0)] {
         let mut hk: HKEY = null_mut();
@@ -204,7 +221,7 @@ fn save_manual(name: &str, p: PathBuf) {
 fn zoom_path() -> PathBuf { env("APPDATA").join("CorexSuite").join("zoom.txt") }
 unsafe fn pick_exe(hw: HWND) -> Option<PathBuf> {
     let mut buf = [0u16; 520]; let filter: Vec<u16> = "Applications (*.exe, *.lnk)\0*.exe;*.lnk\0\0".encode_utf16().collect();
-    let title = wz("Choisir l'application déjà installée");
+    let title = wz("Choose the installed app");
     let mut o: OPENFILENAMEW = std::mem::zeroed();
     o.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32; o.hwndOwner = hw; o.lpstrFilter = filter.as_ptr();
     o.lpstrFile = buf.as_mut_ptr(); o.nMaxFile = 520; o.lpstrTitle = title.as_ptr(); o.Flags = 0x1000 | 0x800;
@@ -273,14 +290,14 @@ fn action(k: usize) {
     } else { std::thread::spawn(move || job(k)); }
 }
 fn label(k: usize) -> &'static str {
-    match STATE[k].load(Relaxed) { 1 => "TÉLÉCHARGEMENT…", 2 => "INSTALLATION…", 3 => "RÉESSAYER", _ =>
-        if INST.load(Relaxed) >> k & 1 == 1 { "LANCER" } else { match APPS[k].kind { Kind::Store => "OBTENIR", Kind::Web => "OUVRIR", _ => "INSTALLER" } } }
+    match STATE[k].load(Relaxed) { 1 => "DOWNLOADING…", 2 => "INSTALLING…", 3 => "RETRY", _ =>
+        if INST.load(Relaxed) >> k & 1 == 1 { "LAUNCH" } else { match APPS[k].kind { Kind::Store => "GET", Kind::Web => "OPEN", _ => "INSTALL" } } }
 }
 
-// ---------- Données / mise en page ----------
+// ---------- Data / layout ----------
 fn groups(s: &St) -> Vec<(&'static str, Vec<usize>)> {
     let f: Vec<usize> = (0..APPS.len()).filter(|&i| s.query.is_empty() || format!("{} {}", APPS[i].name, APPS[i].desc).to_lowercase().contains(&s.query)).collect();
-    let mut g = vec![("Épinglées", f.iter().copied().filter(|i| s.pins.contains(i)).collect::<Vec<_>>())];
+    let mut g = vec![("Pinned", f.iter().copied().filter(|i| s.pins.contains(i)).collect::<Vec<_>>())];
     for (c, n) in CATS.iter().enumerate() { g.push((*n, f.iter().copied().filter(|&i| APPS[i].cat == c && !s.pins.contains(&i)).collect())); }
     g.retain(|(_, v)| !v.is_empty()); g
 }
@@ -306,7 +323,7 @@ fn geo(cw: i32) -> (RECT, RECT, [RECT; 3]) {
     (bx, r(bx.left + sc(32), bx.top + sc(6), bx.right - sc(10), bx.bottom - sc(5)), btn)
 }
 
-// ---------- Dessin ----------
+// ---------- Drawing ----------
 unsafe fn fill(h: HDC, rc: &RECT, c: u32) { let b = CreateSolidBrush(c); FillRect(h, rc, b); DeleteObject(b); }
 unsafe fn frame(h: HDC, rc: &RECT, c: u32) { let b = CreateSolidBrush(c); FrameRect(h, rc, b); DeleteObject(b); }
 unsafe fn rrect(h: HDC, rc: &RECT, fc: u32, lc: u32, rad: i32) {
@@ -346,7 +363,7 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
     let (m, ih, cwid, gap) = (sc(20), sc(148), sc(310), sc(16));
     let nc = cols(cw); let iw = (cw - 2 * m + gap) / nc; let bw = iw - gap;
     let pal = [rgb(222, 108, 52), rgb(196, 72, 92), rgb(208, 144, 48), rgb(150, 86, 164), rgb(62, 148, 134), rgb(100, 124, 206)];
-    if ents.is_empty() { txt(h, "Aucune application trouvée.", r(m, top() + sc(20), cw, top() + sc(50)), f[0], MUTE, DT_SINGLELINE); }
+    if ents.is_empty() { txt(h, "No apps found.", r(m, top() + sc(20), cw, top() + sc(50)), f[0], MUTE, DT_SINGLELINE); }
     for e in &ents {
         match *e {
             E::H(t, y) => {
@@ -391,7 +408,7 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
             }
         }
     }
-    // barre de titre personnalisée
+    // custom title bar
     vgrad(h, &r(0, 0, cw, top()), rgb(40, 27, 21), rgb(26, 20, 18)); fill(h, &r(0, top() - 1, cw, top()), LINE);
     rrect(h, &r(sc(16), sc(17), sc(30), sc(31)), ACCENT, ACCENT, sc(5));
     txt(h, "COREX", r(sc(38), 0, sc(110), top()), f[2], TEXT, CV);
@@ -421,7 +438,7 @@ unsafe fn paint(hw: HWND) {
     let mut cr: RECT = std::mem::zeroed(); GetClientRect(hw, &mut cr);
     let (cw, ch) = (cr.right.max(1), cr.bottom.max(1));
     let (mut mem, mut bmp, bw, bh) = BB.with(|b| b.get());
-    if mem == 0 || bw != cw || bh != ch { // tampon d'image réutilisé : recréé seulement si la fenêtre change de taille
+    if mem == 0 || bw != cw || bh != ch { // reusable back buffer: only recreated when the window is resized
         if mem != 0 { DeleteDC(mem as HDC); DeleteObject(bmp as HGDIOBJ); }
         let d = CreateCompatibleDC(dc); let b = CreateCompatibleBitmap(dc, cw, ch); SelectObject(d, b);
         mem = d as isize; bmp = b as isize; BB.with(|x| x.set((mem, bmp, cw, ch)));
@@ -470,7 +487,7 @@ unsafe fn inval_act(hw: HWND, a: Option<Act>) {
     let Some(a) = a else { return };
     if let Some(b) = ST.with(|s| s.borrow().hits.iter().find(|(_, x)| *x == a).map(|(b, _)| *b)) { InvalidateRect(hw, &b, 0); }
 }
-// Ctrl+Retour arrière / Ctrl+Suppr : vide la recherche · Ctrl+A : tout sélectionner · Ctrl +/-/0 : zoom
+// Ctrl+Backspace / Ctrl+Delete: clear the search box · Ctrl+A: select all · Ctrl +/-/0: zoom
 unsafe extern "system" fn edit_proc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let ctrl = GetKeyState(0x11) < 0;
     match m {
@@ -519,8 +536,8 @@ unsafe fn click(hw: HWND, act: Act) {
             let a = &APPS[k];
             if matches!(STATE[k].load(Relaxed), 1 | 2) { return; }
             if matches!(a.kind, Kind::Setup | Kind::Zip | Kind::Exe) && INST.load(Relaxed) >> k & 1 == 0 {
-                let how = if a.kind == Kind::Setup { "L'installateur sera téléchargé puis lancé." } else { "L'application sera téléchargée, installée dans AppData et ajoutée au menu Démarrer." };
-                let msg = wz(&format!("Installer {} {} ?\n\n{}", a.name, a.ver, how));
+                let how = if a.kind == Kind::Setup { "The installer will be downloaded and then launched." } else { "The app will be downloaded, installed in AppData and added to the Start menu." };
+                let msg = wz(&format!("Install {} {}?\n\n{}", a.name, a.ver, how));
                 if MessageBoxW(hw, msg.as_ptr(), wz("Corex Suite").as_ptr(), 0x24) != 6 { return; }
             }
             action(k); InvalidateRect(hw, null(), 0);
@@ -532,10 +549,10 @@ unsafe fn click(hw: HWND, act: Act) {
             let Some(b) = ST.with(|s| s.borrow().hits.iter().find(|(_, a)| *a == Act::More(k)).map(|(b, _)| *b)) else { return };
             let a = &APPS[k]; let installed = install_dir(a).exists();
             let hm = CreatePopupMenu();
-            let mut items = vec![(1usize, "Copier le lien de téléchargement"), (2, "Code source"), (3, "Site Corex Institut")];
-            if !a.more.is_empty() { items.push((4, "Plus d'infos")); }
-            if installed { items.push((5, "Désinstaller")); }
-            if !matches!(a.kind, Kind::Store | Kind::Web) { items.push((6, "Définir l'emplacement…")); }
+            let mut items = vec![(1usize, "Copy download link"), (2, "Source code"), (3, "Corex Institut website")];
+            if !a.more.is_empty() { items.push((4, "More info")); }
+            if installed { items.push((5, "Uninstall")); }
+            if !matches!(a.kind, Kind::Store | Kind::Web) { items.push((6, "Set location…")); }
             for (id, t) in items { let w = wz(t); AppendMenuW(hm, MF_STRING, id, w.as_ptr()); }
             let mut p = POINT { x: b.left, y: b.bottom }; ClientToScreen(hw, &mut p);
             let cmd = TrackPopupMenu(hm, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, 0, hw, null());
@@ -543,7 +560,7 @@ unsafe fn click(hw: HWND, act: Act) {
             match cmd {
                 1 => copy(hw, a.dl), 2 => open(a.gh), 3 => open(SITE),
                 4 => { MessageBoxW(hw, wz(a.more).as_ptr(), wz(a.name).as_ptr(), 0x40); }
-                5 => if MessageBoxW(hw, wz(&format!("Désinstaller {} ?", a.name)).as_ptr(), wz("Corex Suite").as_ptr(), 0x24) == 6 {
+                5 => if MessageBoxW(hw, wz(&format!("Uninstall {}?", a.name)).as_ptr(), wz("Corex Suite").as_ptr(), 0x24) == 6 {
                     let _ = std::fs::remove_dir_all(install_dir(a)); let _ = std::fs::remove_file(lnk_path(a)); refresh(); InvalidateRect(hw, null(), 0); },
                 6 => { if let Some(p) = pick_exe(hw) { save_manual(a.name, p); rescan(); } }
                 _ => {}
@@ -594,11 +611,11 @@ unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         0x02A3 => { clear_hover(hw); 0 } // WM_MOUSELEAVE
         WM_MOUSEWHEEL => {
             let d = ((wp >> 16) & 0xffff) as i16 as i32;
-            if wp & 0x0008 != 0 { zoom_by(hw, if d > 0 { 10 } else { -10 }); return 0; } // Ctrl + molette = zoom
+            if wp & 0x0008 != 0 { zoom_by(hw, if d > 0 { 10 } else { -10 }); return 0; } // Ctrl + mouse wheel = zoom
             let before = ST.with(|s| s.borrow().scroll);
             ST.with(|s| s.borrow_mut().scroll = before - d * sc(60) / 120);
             let after = clamp_scroll(hw);
-            if after != before { // on ne redessine que la zone de contenu (ni la barre de titre ni la recherche)
+            if after != before { // only repaint the content area (not the title bar or the search box)
                 let mut cr: RECT = std::mem::zeroed(); GetClientRect(hw, &mut cr);
                 let area = r(0, top(), cr.right, cr.bottom);
                 ST.with(|s| s.borrow_mut().hover = None);
@@ -648,14 +665,14 @@ fn main() { unsafe {
     wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
     wc.hIcon = LoadIconW(hi, 1usize as *const u16);
     RegisterClassW(&wc);
-    let hw = CreateWindowExW(0, cn.as_ptr(), wz("Corex Suite").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
+    let hw = CreateWindowExW(0, cn.as_ptr(), wz("Corex Suite - Corex Institut app launcher").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, base * 15, base * 9, null_mut(), null_mut(), hi, null());
     HWND_G.store(hw as isize, Relaxed);
-    for (kind, sm) in [(0usize, SM_CXSMICON), (1usize, SM_CXICON)] { // icône de l'app (barre des tâches, Alt+Tab)
+    for (kind, sm) in [(0usize, SM_CXSMICON), (1usize, SM_CXICON)] { // app icon (taskbar, Alt+Tab)
         let ico = LoadImageW(hi, 1usize as *const u16, IMAGE_ICON, GetSystemMetrics(sm), GetSystemMetrics(sm), LR_DEFAULTCOLOR);
         if !ico.is_null() { SendMessageW(hw, WM_SETICON, kind, ico as isize); }
     }
-    let pref: i32 = 2; // DWMWCP_ROUND (Windows 11) ; sinon repli par région
+    let pref: i32 = 2; // DWMWCP_ROUND (Windows 11); otherwise fall back to a window region
     if DwmSetWindowAttribute(hw, 33, &pref as *const i32 as *const c_void, 4) != 0 { USE_RGN.store(true, Relaxed); }
     round(hw);
     let e = CreateWindowExW(0, wz("EDIT").as_ptr(), null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, 0, 0, 10, 10, hw, 100usize as HMENU, hi, null());

@@ -1,39 +1,53 @@
 # Corex Suite
 
-Lanceur d'applications pour Windows, en **Rust pur + API Win32** (crate `windows-sys`).
-Un seul `.exe`, sans DLL ni runtime. Le catalogue vient de [corexinstitut.netlify.app](https://corexinstitut.netlify.app).
+**A lightweight native Windows launcher that finds, installs, launches and manages the Corex Institut apps in one place.**
 
-## Fonctionnalités
+Written in pure Rust on the Win32 API (`windows-sys` crate): a single `.exe`, no DLL, no runtime, no browser engine.
+The catalog comes from [corexinstitut.netlify.app](https://corexinstitut.netlify.app).
 
-- Fenêtre sans bordure aux coins arrondis, barre de titre personnalisée avec la barre de recherche intégrée
-- Thème sombre chaleureux (dégradés ambrés) et confirmation avant chaque installation
-- Applications rangées par sections : Épinglées, Outils, Jeux, IA
-- Chaque card : version, lien GitHub, icône, nom, plateforme, Installer / Lancer, Épingler, menu « ··· ». La description est à droite, hors de la card
-- **Installation intégrée** (sans ouvrir le navigateur) :
-  - `.exe` d'installation : téléchargé dans `%TEMP%\CorexSuite` puis lancé, l'utilisateur continue l'installation
-  - `.zip` / `.exe` portable : téléchargé, décompressé dans `%LOCALAPPDATA%\Programs\<App>`, puis ajouté au menu Démarrer (recherche Windows)
-  - Ultra Booster (extension) : ouvre la page de téléchargement, l'utilisateur installe lui-même
-- Détection des apps déjà installées (liste des programmes installés de Windows, menu Démarrer, Bureau, Program Files, AppData, Téléchargements) : le bouton devient **LANCER**. Si une app n'est pas trouvée, « Définir l'emplacement… » dans le menu « ··· »
-- Raccourcis : Ctrl+Retour arrière / Ctrl+Suppr vide la recherche, Ctrl+A, Ctrl+F, zoom avec Ctrl+molette ou Ctrl +/−/0
-- Désinstallation depuis le menu « ··· » pour les apps installées par Corex Suite
-- Épingles sauvegardées dans `%APPDATA%\CorexSuite\pins.txt`
+## Features
 
-## Icône
+- Borderless window with rounded corners, a custom title bar and a built-in search box
+- Apps grouped into sections: Pinned, Tools, Games, AI. The description sits next to each card
+- Each card shows the version, a GitHub link, the icon, the name, the platform, and Install / Launch, Pin and "..." buttons
+- **Built-in installation** (no browser needed):
+  - installer `.exe`: downloaded to `%TEMP%\CorexSuite` and launched, the user finishes the setup
+  - `.zip` / portable `.exe`: downloaded, extracted to `%LOCALAPPDATA%\Programs\<App>` and added to the Start menu (searchable from Windows)
+  - browser extensions (Ultra Booster): opens the download page, the user installs it themselves
+- A confirmation is shown before every installation
+- **Detects apps that are already installed**, on any PC: Windows' installed apps list, Start menu, Desktop, Program Files, AppData, Downloads. The button then shows **LAUNCH**. If an app is not found, use "Set location..." in its "..." menu
+- Search, pin (saved), uninstall, copy download link, zoom (Ctrl + mouse wheel or Ctrl +/-/0)
+- Shortcuts in the search box: Ctrl+Backspace or Ctrl+Delete clears it, Ctrl+A selects all, Ctrl+F focuses it
 
-L'icône est dans `assets/icon.ico` ; `build.rs` l'intègre à l'exe (crate `winresource`).
+## Requirements
 
-## Compiler
+Windows 10 or 11 (64-bit) and an internet connection to download apps. PowerShell (included in Windows) is used to unzip archives and create Start menu shortcuts.
+
+Nothing is tied to a specific PC or user: all paths come from the current user's environment and registry.
+Settings are stored in `%APPDATA%\CorexSuite` (pins, zoom, manual app locations).
+
+## Build
 
 ```powershell
 cargo build --release
 ```
 
-L'exe se trouve dans `target\release\corex-suite.exe`.
+The exe is in `target\release\corex-suite.exe`. The icon (`assets/icon.ico`, or `icon.ico` at the root) is embedded by `build.rs`.
 
-## Ajouter une application
+## GitHub Actions
 
-Ajoute une ligne `app(...)` dans le tableau `APPS` de `src/main.rs`, avec son type (`Kind::Setup`, `Zip`, `Exe`, `Store`, `Web`) et sa catégorie (0 Outils, 1 Jeux, 2 IA), puis augmente la taille du tableau.
+`.github/workflows/build.yml` builds on every push and uploads the exe as an artifact.
+To publish a release with the exe attached:
 
-## Licence
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+## Add an app
+
+Add an `app(...)` line to the `APPS` array in `src/main.rs`, with its kind (`Kind::Setup`, `Zip`, `Exe`, `Store`, `Web`) and its category (0 Tools, 1 Games, 2 AI), then increase the array size.
+
+## License
 
 MIT

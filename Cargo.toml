@@ -2,6 +2,9 @@
 name = "corex-suite"
 version = "1.0.0"
 edition = "2021"
+description = "A lightweight native Windows launcher that finds, installs, launches and manages the Corex Institut apps in one place."
+license = "MIT"
+authors = ["Corex Institut"]
 
 [dependencies]
 windows-sys = { version = "0.59", features = [
