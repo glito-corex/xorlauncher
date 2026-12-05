@@ -3,6 +3,7 @@ use std::{cell::{Cell, RefCell}, ffi::c_void, path::{Path, PathBuf}, ptr::{null,
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*};
 use windows_sys::Win32::System::{DataExchange::*, LibraryLoader::*, Memory::*};
+use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
 use windows_sys::Win32::UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW};
@@ -87,38 +88,95 @@ fn install_dir(a: &App) -> PathBuf { env("LOCALAPPDATA").join("Programs").join(a
 fn lnk_path(a: &App) -> PathBuf { env("APPDATA").join("Microsoft/Windows/Start Menu/Programs").join(format!("{}.lnk", a.name)) }
 fn q(p: &Path) -> String { p.to_string_lossy().replace('\'', "''") }
 fn norm(s: &str) -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect() }
-// « Corex Aria » doit matcher « Corex Aria 1.2.0 » mais pas « Corex Aria img »
-fn is_match(stem: &str, key: &str) -> bool { let n = norm(stem); n.starts_with(key) && n[key.len()..].chars().all(|c| c.is_ascii_digit() || c == 'v') }
+fn is_exe(p: &Path) -> bool { p.extension().map_or(false, |e| e.eq_ignore_ascii_case("exe")) }
+// À quelle app appartient ce nom ? La clé la plus longue gagne : « Corex Aria img » -> Aria img (pas Aria).
+// Les noms contenant setup / install / update… (installateurs, désinstallateurs) sont ignorés.
+fn owner(name: &str) -> Option<usize> {
+    let n = norm(name); let mut best: Option<(usize, usize)> = None;
+    for (i, a) in APPS.iter().enumerate() {
+        if matches!(a.kind, Kind::Store | Kind::Web) { continue; }
+        let k = norm(a.name);
+        if n.starts_with(&k) && best.map_or(true, |(_, l)| k.len() > l) { best = Some((i, k.len())); }
+    }
+    let (i, l) = best?; let rest = &n[l..];
+    if ["setup", "install", "unins", "update", "crash", "patch", "download"].iter().any(|w| rest.contains(w)) { None } else { Some(i) }
+}
 fn lnk_roots() -> Vec<PathBuf> { vec![env("APPDATA").join("Microsoft/Windows/Start Menu/Programs"), env("PROGRAMDATA").join("Microsoft/Windows/Start Menu/Programs"), env("USERPROFILE").join("Desktop"), env("PUBLIC").join("Desktop")] }
-fn dir_roots() -> Vec<PathBuf> { vec![env("LOCALAPPDATA").join("Programs"), env("LOCALAPPDATA"), env("ProgramFiles"), env("ProgramFiles(x86)"), env("USERPROFILE").join("Downloads"), env("USERPROFILE").join("Desktop"), env("USERPROFILE").join("Documents")] }
-fn walk_lnk(dir: &Path, depth: u8, key: &str) -> Option<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return None };
+// (dossier, descendre d'un niveau ? — pour Program Files\\Éditeur\\App)
+fn dir_roots() -> Vec<(PathBuf, bool)> {
+    vec![(env("LOCALAPPDATA").join("Programs"), true), (env("LOCALAPPDATA"), true), (env("ProgramFiles"), true), (env("ProgramW6432"), true), (env("ProgramFiles(x86)"), true),
+         (env("USERPROFILE").join("Downloads"), false), (env("USERPROFILE").join("Desktop"), false), (env("USERPROFILE").join("Documents"), false)]
+}
+fn scan_lnk(dir: &Path, depth: u8, found: &mut Vec<Option<PathBuf>>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() { if depth < 3 { if let Some(f) = walk_lnk(&p, depth + 1, key) { return Some(f); } } }
-        else if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("lnk")) && is_match(&p.file_stem().unwrap().to_string_lossy(), key) { return Some(p); }
-    }
-    None
-}
-fn detect(a: &App) -> Option<PathBuf> {
-    let key = norm(a.name);
-    if let Some((_, p)) = MANUAL.lock().unwrap().iter().find(|(n, _)| n == a.name) { if p.exists() { return Some(p.clone()); } }
-    if install_dir(a).exists() { if let Some(e) = find_exe(&install_dir(a), &key) { return Some(e); } }
-    for root in lnk_roots() { if let Some(f) = walk_lnk(&root, 0, &key) { return Some(f); } }
-    for root in dir_roots() {
-        let Ok(rd) = std::fs::read_dir(&root) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if !is_match(&p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), &key) { continue; }
-            if p.is_dir() { if let Some(x) = find_exe(&p, &key) { return Some(x); } }
-            else if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("exe")) { return Some(p); }
+        if p.is_dir() { if depth < 3 { scan_lnk(&p, depth + 1, found); } }
+        else if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("lnk")) {
+            if let Some(i) = owner(&p.file_stem().unwrap().to_string_lossy()) { if found[i].is_none() { found[i] = Some(p); } }
         }
     }
-    None
 }
+fn scan_dir(dir: &Path, deep: bool, found: &mut Vec<Option<PathBuf>>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        match owner(&stem) {
+            Some(i) => { if found[i].is_some() { continue; }
+                if p.is_dir() { found[i] = find_exe(&p, &norm(APPS[i].name)); } else if is_exe(&p) { found[i] = Some(p); } }
+            None => { if deep && p.is_dir() { scan_dir(&p, false, found); } }
+        }
+    }
+}
+unsafe fn reg_str(k: HKEY, name: &str) -> Option<String> {
+    let n = wz(name); let (mut ty, mut len) = (0u32, 0u32);
+    if RegQueryValueExW(k, n.as_ptr(), null(), &mut ty, null_mut(), &mut len) != 0 || !(ty == 1 || ty == 2) || len == 0 { return None; }
+    let mut buf = vec![0u16; len as usize / 2 + 2];
+    if RegQueryValueExW(k, n.as_ptr(), null(), &mut ty, buf.as_mut_ptr() as *mut u8, &mut len) != 0 { return None; }
+    let l = buf.iter().position(|&c| c == 0).unwrap_or(buf.len()); Some(String::from_utf16_lossy(&buf[..l]))
+}
+fn exe_of(s: &str) -> Option<PathBuf> {
+    let s = s.trim();
+    let s = if let Some(r) = s.strip_prefix('"') { r.split('"').next().unwrap_or("").to_string() }
+        else { match s.to_ascii_lowercase().find(".exe") { Some(i) => s[..i + 4].to_string(), None => s.split(',').next().unwrap_or("").to_string() } };
+    let p = PathBuf::from(s); if p.exists() { Some(p) } else { None }
+}
+// « Programmes et fonctionnalités » : c'est là que Windows liste TOUTES les apps installées, où qu'elles soient (Program Files, autre disque…)
+fn reg_scan(found: &mut Vec<Option<PathBuf>>) { unsafe {
+    for (root, view) in [(HKEY_LOCAL_MACHINE, 0x100u32), (HKEY_LOCAL_MACHINE, 0x200), (HKEY_CURRENT_USER, 0)] {
+        let mut hk: HKEY = null_mut();
+        if RegOpenKeyExW(root, wz("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall").as_ptr(), 0, KEY_READ | view, &mut hk) != 0 { continue; }
+        let mut i = 0u32;
+        loop {
+            let (mut name, mut nl) = ([0u16; 256], 256u32);
+            if RegEnumKeyExW(hk, i, name.as_mut_ptr(), &mut nl, null(), null_mut(), null_mut(), null_mut()) != 0 { break; }
+            i += 1;
+            let mut sk: HKEY = null_mut();
+            if RegOpenKeyExW(hk, name.as_ptr(), 0, KEY_READ | view, &mut sk) != 0 { continue; }
+            if let Some(idx) = reg_str(sk, "DisplayName").and_then(|d| owner(&d)) {
+                if found[idx].is_none() {
+                    let key = norm(APPS[idx].name);
+                    let icon = reg_str(sk, "DisplayIcon").and_then(|s| exe_of(&s)).filter(|p| is_exe(p) && !p.to_string_lossy().to_lowercase().contains("unins"));
+                    let loc = reg_str(sk, "InstallLocation").map(PathBuf::from).filter(|p| p.is_dir());
+                    let un = reg_str(sk, "UninstallString").and_then(|s| exe_of(&s)).and_then(|p| p.parent().map(|d| d.to_path_buf()));
+                    found[idx] = icon.or_else(|| loc.and_then(|d| find_exe(&d, &key))).or_else(|| un.and_then(|d| find_exe(&d, &key)));
+                }
+            }
+            RegCloseKey(sk);
+        }
+        RegCloseKey(hk);
+    }
+} }
 fn refresh() {
+    let mut found: Vec<Option<PathBuf>> = vec![None; APPS.len()];
+    for (n, p) in MANUAL.lock().unwrap().iter() { if let Some(i) = APPS.iter().position(|a| a.name == n.as_str()) { if p.exists() { found[i] = Some(p.clone()); } } }
+    for (i, a) in APPS.iter().enumerate() { if found[i].is_none() && !matches!(a.kind, Kind::Store | Kind::Web) && install_dir(a).exists() { found[i] = find_exe(&install_dir(a), &norm(a.name)); } }
+    reg_scan(&mut found);
+    for r in lnk_roots() { scan_lnk(&r, 0, &mut found); }
+    for (r, deep) in dir_roots() { scan_dir(&r, deep, &mut found); }
     let (mut m, mut v) = (0u32, vec![]);
-    for (i, a) in APPS.iter().enumerate() { if !matches!(a.kind, Kind::Store | Kind::Web) { if let Some(p) = detect(a) { m |= 1 << i; v.push((i, p)); } } }
+    for (i, p) in found.into_iter().enumerate() { if let Some(p) = p { m |= 1 << i; v.push((i, p)); } }
     *FOUND.lock().unwrap() = v; INST.store(m, Relaxed);
 }
 fn rescan() { if SCANNING.swap(true, Relaxed) { return; } std::thread::spawn(|| { refresh(); SCANNING.store(false, Relaxed); notify(); }); }
