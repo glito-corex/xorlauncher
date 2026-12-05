@@ -89,22 +89,36 @@ fn lnk_path(a: &App) -> PathBuf { env("APPDATA").join("Microsoft/Windows/Start M
 fn q(p: &Path) -> String { p.to_string_lossy().replace('\'', "''") }
 fn norm(s: &str) -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect() }
 fn is_exe(p: &Path) -> bool { p.extension().map_or(false, |e| e.eq_ignore_ascii_case("exe")) }
+// Noms que Windows peut afficher pour une app : « Corex DeepSeek » est installée sous « DeepSeek » (dossier, exe, registre…).
+// En plus du nom complet, on accepte donc le nom sans « Corex » (exact, avec numéro de version éventuel).
+fn aliases(a: &App) -> Vec<String> {
+    let k = norm(a.name); let mut v = vec![];
+    if let Some(r) = k.strip_prefix("corex") { if r.len() >= 4 { v.push(r.to_string()); } }
+    if a.name == "Corex DeepSeek" { v.push("deepseektauri".into()); }
+    v
+}
 // À quelle app appartient ce nom ? La clé la plus longue gagne : « Corex Aria img » -> Aria img (pas Aria).
 // Les noms contenant setup / install / update… (installateurs, désinstallateurs) sont ignorés.
 fn owner(name: &str) -> Option<usize> {
     let n = norm(name); let mut best: Option<(usize, usize)> = None;
     for (i, a) in APPS.iter().enumerate() {
         if matches!(a.kind, Kind::Store | Kind::Web) { continue; }
-        let k = norm(a.name);
-        if n.starts_with(&k) && best.map_or(true, |(_, l)| k.len() > l) { best = Some((i, k.len())); }
+        let mut cands = vec![(norm(a.name), false)];
+        cands.extend(aliases(a).into_iter().map(|x| (x, true)));
+        for (k, strict) in cands {
+            if !n.starts_with(&k) { continue; }
+            let rest = &n[k.len()..];
+            let ok = if strict { rest.chars().all(|c| c.is_ascii_digit() || c == 'v') }
+                else { !["setup", "install", "unins", "update", "crash", "patch", "download"].iter().any(|w| rest.contains(w)) };
+            if ok && best.map_or(true, |(_, l)| k.len() > l) { best = Some((i, k.len())); }
+        }
     }
-    let (i, l) = best?; let rest = &n[l..];
-    if ["setup", "install", "unins", "update", "crash", "patch", "download"].iter().any(|w| rest.contains(w)) { None } else { Some(i) }
+    best.map(|b| b.0)
 }
 fn lnk_roots() -> Vec<PathBuf> { vec![env("APPDATA").join("Microsoft/Windows/Start Menu/Programs"), env("PROGRAMDATA").join("Microsoft/Windows/Start Menu/Programs"), env("USERPROFILE").join("Desktop"), env("PUBLIC").join("Desktop")] }
 // (dossier, descendre d'un niveau ? — pour Program Files\\Éditeur\\App)
 fn dir_roots() -> Vec<(PathBuf, bool)> {
-    vec![(env("LOCALAPPDATA").join("Programs"), true), (env("LOCALAPPDATA"), true), (env("ProgramFiles"), true), (env("ProgramW6432"), true), (env("ProgramFiles(x86)"), true),
+    vec![(env("LOCALAPPDATA").join("Programs"), true), (env("LOCALAPPDATA"), true), (env("ProgramFiles"), true), (env("ProgramW6432"), true), (env("ProgramFiles(x86)"), true), (PathBuf::from(format!("{}\\Programmes", std::env::var("SystemDrive").unwrap_or("C:".into()))), true),
          (env("USERPROFILE").join("Downloads"), false), (env("USERPROFILE").join("Desktop"), false), (env("USERPROFILE").join("Documents"), false)]
 }
 fn scan_lnk(dir: &Path, depth: u8, found: &mut Vec<Option<PathBuf>>) {
