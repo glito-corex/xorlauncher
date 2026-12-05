@@ -60,7 +60,7 @@ enum Act { Gh(usize), Dl(usize), Pin(usize), More(usize), Min, Max, Close }
 enum E { H(&'static str, i32), I(usize, i32, i32) }
 #[derive(Default)]
 struct St { scroll: i32, query: String, ph: bool, pins: Vec<usize>, hits: Vec<(RECT, Act)>, hover: Option<Act>, edit: isize, brush: isize, fonts: [isize; 6] }
-thread_local! { static ST: RefCell<St> = RefCell::new(St::default()); static SC: Cell<i32> = Cell::new(100); static BASE: Cell<i32> = Cell::new(100); static ZOOM: Cell<i32> = Cell::new(100); static BB: Cell<(isize, isize, i32, i32)> = Cell::new((0, 0, 0, 0)); }
+thread_local! { static ST: RefCell<St> = RefCell::new(St::default()); static SC: Cell<i32> = Cell::new(100); static BASE: Cell<i32> = Cell::new(100); static ZOOM: Cell<i32> = Cell::new(100); static BB: Cell<(isize, isize, i32, i32)> = Cell::new((0, 0, 0, 0)); static BGC: Cell<(isize, isize)> = Cell::new((0, 0)); }
 const Z: AtomicU8 = AtomicU8::new(0);
 static STATE: [AtomicU8; APPS.len()] = [Z; APPS.len()]; // 0 repos · 1 téléchargement · 2 installation · 3 échec
 static INST: AtomicU32 = AtomicU32::new(0);
@@ -266,7 +266,9 @@ const CV: u32 = DT_SINGLELINE | DT_VCENTER;
 unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
     let (ents, pins, hover, scroll, f) = ST.with(|s| { let s = s.borrow(); (layout(&s, cw).0, s.pins.clone(), s.hover, s.scroll, s.fonts) });
     let mut hits: Vec<(RECT, Act)> = vec![];
-    fill(h, &r(0, 0, cw, ch), BG); vgrad(h, &r(0, 0, cw, (ch * 3 / 4).max(sc(320))), GLOW, BG); SetBkMode(h, TRANSPARENT as i32);
+    let bgd = BGC.with(|c| c.get().0);
+    if bgd != 0 { BitBlt(h, 0, 0, cw, ch, bgd as HDC, 0, 0, SRCCOPY); } else { fill(h, &r(0, 0, cw, ch), BG); }
+    SetBkMode(h, TRANSPARENT as i32);
     let (bx, _, btn) = geo(cw);
     for (i, a) in [Act::Min, Act::Max, Act::Close].into_iter().enumerate() { hits.push((btn[i], a)); }
     let (m, ih, cwid, gap) = (sc(20), sc(148), sc(310), sc(16));
@@ -351,6 +353,11 @@ unsafe fn paint(hw: HWND) {
         if mem != 0 { DeleteDC(mem as HDC); DeleteObject(bmp as HGDIOBJ); }
         let d = CreateCompatibleDC(dc); let b = CreateCompatibleBitmap(dc, cw, ch); SelectObject(d, b);
         mem = d as isize; bmp = b as isize; BB.with(|x| x.set((mem, bmp, cw, ch)));
+        let (od, ob) = BGC.with(|c| c.get());
+        if od != 0 { DeleteDC(od as HDC); DeleteObject(ob as HGDIOBJ); }
+        let (bd, bb) = (CreateCompatibleDC(dc), CreateCompatibleBitmap(dc, cw, ch)); SelectObject(bd, bb);
+        fill(bd, &r(0, 0, cw, ch), BG); vgrad(bd, &r(0, 0, cw, (ch * 3 / 4).max(320)), GLOW, BG);
+        BGC.with(|c| c.set((bd as isize, bb as isize)));
         ps.rcPaint = r(0, 0, cw, ch);
     }
     let m = mem as HDC; let rc = ps.rcPaint;
@@ -519,11 +526,11 @@ unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             let before = ST.with(|s| s.borrow().scroll);
             ST.with(|s| s.borrow_mut().scroll = before - d * sc(60) / 120);
             let after = clamp_scroll(hw);
-            if after != before { // on décale les pixels et on ne redessine que la bande découverte (la barre de titre n'est pas touchée)
+            if after != before { // on ne redessine que la zone de contenu (ni la barre de titre ni la recherche)
                 let mut cr: RECT = std::mem::zeroed(); GetClientRect(hw, &mut cr);
                 let area = r(0, top(), cr.right, cr.bottom);
-                if ST.with(|s| s.borrow_mut().hover.take()).is_some() { InvalidateRect(hw, &area, 0); }
-                else { ScrollWindowEx(hw, 0, before - after, &area, &area, null_mut(), null_mut(), SW_INVALIDATE); }
+                ST.with(|s| s.borrow_mut().hover = None);
+                InvalidateRect(hw, &area, 0);
             }
             0
         }
