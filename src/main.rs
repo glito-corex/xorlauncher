@@ -94,7 +94,7 @@ fn toolbar(cw: i32) -> (RECT, RECT, RECT, RECT) {
 unsafe fn draw(h: HDC, cw: i32, ch: i32) {
     let (ord, pins, hover, sort, scroll, f) = ST.with(|s| { let s = s.borrow(); (order_of(&s), s.pins.clone(), s.hover, s.sort, s.scroll, s.fonts) });
     let mut hits: Vec<(RECT, Act)> = vec![];
-    fill(h, &r(0, 0, cw, ch), BG); SetBkMode(h, TRANSPARENT);
+    fill(h, &r(0, 0, cw, ch), BG); SetBkMode(h, TRANSPARENT as i32);
     let (tab, so, bx, _) = toolbar(cw);
     hits.push((so, Act::Sort));
     let (m, ih, cwid) = (sc(20), sc(190), sc(330));
