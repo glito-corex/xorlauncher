@@ -13,8 +13,14 @@ Un seul `.exe`, sans DLL ni runtime. Le catalogue vient de [corexinstitut.netlif
   - `.exe` d'installation : téléchargé dans `%TEMP%\CorexSuite` puis lancé, l'utilisateur continue l'installation
   - `.zip` / `.exe` portable : téléchargé, décompressé dans `%LOCALAPPDATA%\Programs\<App>`, puis ajouté au menu Démarrer (recherche Windows)
   - Ultra Booster (extension) : ouvre la page de téléchargement, l'utilisateur installe lui-même
+- Détection des apps déjà installées (liste des programmes installés de Windows, menu Démarrer, Bureau, Program Files, AppData, Téléchargements) : le bouton devient **LANCER**. Si une app n'est pas trouvée, « Définir l'emplacement… » dans le menu « ··· »
+- Raccourcis : Ctrl+Retour arrière / Ctrl+Suppr vide la recherche, Ctrl+A, Ctrl+F, zoom avec Ctrl+molette ou Ctrl +/−/0
 - Désinstallation depuis le menu « ··· » pour les apps installées par Corex Suite
 - Épingles sauvegardées dans `%APPDATA%\CorexSuite\pins.txt`
+
+## Icône
+
+L'icône est dans `assets/icon.ico` ; `build.rs` l'intègre à l'exe (crate `winresource`).
 
 ## Compiler
 

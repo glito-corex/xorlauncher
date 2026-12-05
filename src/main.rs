@@ -646,10 +646,15 @@ fn main() { unsafe {
     let mut wc: WNDCLASSW = std::mem::zeroed();
     wc.lpfnWndProc = Some(wndproc); wc.hInstance = hi; wc.lpszClassName = cn.as_ptr();
     wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+    wc.hIcon = LoadIconW(hi, 1usize as PCWSTR);
     RegisterClassW(&wc);
     let hw = CreateWindowExW(0, cn.as_ptr(), wz("Corex Suite").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT, base * 15, base * 9, null_mut(), null_mut(), hi, null());
     HWND_G.store(hw as isize, Relaxed);
+    for (kind, sm) in [(0usize, SM_CXSMICON), (1usize, SM_CXICON)] { // icône de l'app (barre des tâches, Alt+Tab)
+        let ico = LoadImageW(hi, 1usize as PCWSTR, IMAGE_ICON, GetSystemMetrics(sm), GetSystemMetrics(sm), LR_DEFAULTCOLOR);
+        if !ico.is_null() { SendMessageW(hw, WM_SETICON, kind, ico as isize); }
+    }
     let pref: i32 = 2; // DWMWCP_ROUND (Windows 11) ; sinon repli par région
     if DwmSetWindowAttribute(hw, 33, &pref as *const i32 as *const c_void, 4) != 0 { USE_RGN.store(true, Relaxed); }
     round(hw);
