@@ -5,11 +5,16 @@ Un seul `.exe`, sans DLL ni runtime. Le catalogue vient de [corexinstitut.netlif
 
 ## Fonctionnalités
 
-- Cards façon « app suite » : version, lien GitHub, icône, nom, plateforme, Installer, Épingler, menu « ··· »
-- Description affichée à droite de chaque card, hors de la card
-- Recherche, tri (ordre du site / nom / épinglées d'abord), défilement à la molette
+- Fenêtre sans bordure aux coins arrondis, barre de titre personnalisée avec la barre de recherche intégrée
+- Thème sombre chaleureux (dégradés ambrés) et confirmation avant chaque installation
+- Applications rangées par sections : Épinglées, Outils, Jeux, IA
+- Chaque card : version, lien GitHub, icône, nom, plateforme, Installer / Lancer, Épingler, menu « ··· ». La description est à droite, hors de la card
+- **Installation intégrée** (sans ouvrir le navigateur) :
+  - `.exe` d'installation : téléchargé dans `%TEMP%\CorexSuite` puis lancé, l'utilisateur continue l'installation
+  - `.zip` / `.exe` portable : téléchargé, décompressé dans `%LOCALAPPDATA%\Programs\<App>`, puis ajouté au menu Démarrer (recherche Windows)
+  - Ultra Booster (extension) : ouvre la page de téléchargement, l'utilisateur installe lui-même
+- Désinstallation depuis le menu « ··· » pour les apps installées par Corex Suite
 - Épingles sauvegardées dans `%APPDATA%\CorexSuite\pins.txt`
-- Thème sombre, compatible haute résolution (DPI)
 
 ## Compiler
 
@@ -19,19 +24,9 @@ cargo build --release
 
 L'exe se trouve dans `target\release\corex-suite.exe`.
 
-## GitHub Actions
-
-Le workflow `.github/workflows/build.yml` compile à chaque push et publie l'exe en artefact.
-Pour publier une release avec l'exe attaché :
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
 ## Ajouter une application
 
-Ajoute une entrée dans le tableau `APPS` de `src/main.rs` (et augmente la taille du tableau).
+Ajoute une ligne `app(...)` dans le tableau `APPS` de `src/main.rs`, avec son type (`Kind::Setup`, `Zip`, `Exe`, `Store`, `Web`) et sa catégorie (0 Outils, 1 Jeux, 2 IA), puis augmente la taille du tableau.
 
 ## Licence
 

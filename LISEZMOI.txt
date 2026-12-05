@@ -1,7 +1,0 @@
-COMPILER (Windows)
-1. Installer Rust : https://rustup.rs  (toolchain MSVC)
-2. Dans ce dossier :  cargo build --release
-3. L'exe est dans :   target\release\corex-suite.exe
-
-Rust pur + API Win32 (crate windows-sys), aucune DLL ni runtime.
-Les epingles sont sauvegardees dans %APPDATA%\CorexSuite\pins.txt

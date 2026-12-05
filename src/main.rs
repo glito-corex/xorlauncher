@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
-use std::{cell::{Cell, RefCell}, ffi::c_void, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::atomic::{AtomicIsize, AtomicU32, AtomicU8, Ordering::Relaxed}};
+use std::{cell::{Cell, RefCell}, ffi::c_void, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering::Relaxed}};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*};
 use windows_sys::Win32::System::{DataExchange::*, LibraryLoader::*, Memory::*};
 use windows_sys::Win32::UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
@@ -64,9 +64,11 @@ const Z: AtomicU8 = AtomicU8::new(0);
 static STATE: [AtomicU8; APPS.len()] = [Z; APPS.len()]; // 0 repos · 1 téléchargement · 2 installation · 3 échec
 static INST: AtomicU32 = AtomicU32::new(0);
 static HWND_G: AtomicIsize = AtomicIsize::new(0);
+static USE_RGN: AtomicBool = AtomicBool::new(false); // repli coins arrondis (Windows 10)
 
-const BG: u32 = rgb(15, 16, 20); const PANEL: u32 = rgb(19, 20, 26); const LINE: u32 = rgb(35, 37, 46);
-const TEXT: u32 = rgb(242, 243, 245); const MUTE: u32 = rgb(139, 142, 154); const BLUE: u32 = rgb(110, 168, 255);
+const BG: u32 = rgb(17, 15, 16); const GLOW: u32 = rgb(58, 36, 24); const PANEL: u32 = rgb(33, 28, 28);
+const CARD: u32 = rgb(30, 26, 26); const ITEM: u32 = rgb(23, 20, 21); const LINE: u32 = rgb(56, 47, 44);
+const TEXT: u32 = rgb(250, 244, 238); const MUTE: u32 = rgb(166, 153, 146); const ACCENT: u32 = rgb(255, 170, 80);
 const fn rgb(r: u32, g: u32, b: u32) -> u32 { r | g << 8 | b << 16 }
 fn sc(v: i32) -> i32 { SC.with(|c| v * c.get() / 100) }
 fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT { RECT { left: l, top: t, right: rr, bottom: b } }
@@ -146,12 +148,12 @@ fn groups(s: &St) -> Vec<(&'static str, Vec<usize>)> {
     g.retain(|(_, v)| !v.is_empty()); g
 }
 fn layout(s: &St, cw: i32) -> (Vec<E>, i32) {
-    let (m, ih) = (sc(20), sc(128)); let nc = cols(cw); let iw = (cw - 2 * m) / nc;
+    let (m, step) = (sc(20), sc(148) + sc(16)); let nc = cols(cw); let iw = (cw - 2 * m + sc(16)) / nc;
     let (mut y, mut v) = (sc(12), vec![]);
     for (t, ids) in groups(s) {
-        v.push(E::H(t, y)); y += sc(44);
-        for (n, &k) in ids.iter().enumerate() { v.push(E::I(k, m + (n as i32 % nc) * iw, y + (n as i32 / nc) * ih)); }
-        y += ((ids.len() as i32 + nc - 1) / nc) * ih + sc(18);
+        v.push(E::H(t, y)); y += sc(54);
+        for (n, &k) in ids.iter().enumerate() { v.push(E::I(k, m + (n as i32 % nc) * iw, y + (n as i32 / nc) * step)); }
+        y += ((ids.len() as i32 + nc - 1) / nc) * step + sc(14);
     }
     (v, y + sc(10))
 }
@@ -170,6 +172,21 @@ fn geo(cw: i32) -> (RECT, RECT, [RECT; 3]) {
 // ---------- Dessin ----------
 unsafe fn fill(h: HDC, rc: &RECT, c: u32) { let b = CreateSolidBrush(c); FillRect(h, rc, b); DeleteObject(b); }
 unsafe fn frame(h: HDC, rc: &RECT, c: u32) { let b = CreateSolidBrush(c); FrameRect(h, rc, b); DeleteObject(b); }
+unsafe fn rrect(h: HDC, rc: &RECT, fc: u32, lc: u32, rad: i32) {
+    let (p, b) = (CreatePen(PS_SOLID, 1, lc), CreateSolidBrush(fc)); let (op, ob) = (SelectObject(h, p), SelectObject(h, b));
+    RoundRect(h, rc.left, rc.top, rc.right, rc.bottom, rad, rad); SelectObject(h, ob); SelectObject(h, op); DeleteObject(p); DeleteObject(b);
+}
+unsafe fn vgrad(h: HDC, rc: &RECT, c1: u32, c2: u32) {
+    let tv = |x: i32, y: i32, c: u32| TRIVERTEX { x, y, Red: ((c & 255) << 8) as u16, Green: (((c >> 8) & 255) << 8) as u16, Blue: (((c >> 16) & 255) << 8) as u16, Alpha: 0 };
+    let v = [tv(rc.left, rc.top, c1), tv(rc.right, rc.bottom, c2)]; let gr = GRADIENT_RECT { UpperLeft: 0, LowerRight: 1 };
+    GradientFill(h, v.as_ptr(), 2, &gr as *const _ as *const c_void, 1, GRADIENT_FILL_RECT_V);
+}
+unsafe fn round(hw: HWND) {
+    if !USE_RGN.load(Relaxed) { return; }
+    if IsZoomed(hw) != 0 { SetWindowRgn(hw, null_mut(), 1); return; }
+    let mut rc: RECT = std::mem::zeroed(); GetWindowRect(hw, &mut rc);
+    SetWindowRgn(hw, CreateRoundRectRgn(0, 0, rc.right - rc.left + 1, rc.bottom - rc.top + 1, sc(18), sc(18)), 1);
+}
 unsafe fn line(h: HDC, c: u32, x1: i32, y1: i32, x2: i32, y2: i32) { let p = CreatePen(PS_SOLID, 1, c); let o = SelectObject(h, p); MoveToEx(h, x1, y1, null_mut()); LineTo(h, x2, y2); SelectObject(h, o); DeleteObject(p); }
 unsafe fn txt(h: HDC, t: &str, mut rc: RECT, font: isize, c: u32, f: u32) {
     SelectObject(h, font as HGDIOBJ); SetTextColor(h, c);
@@ -184,71 +201,69 @@ const CV: u32 = DT_SINGLELINE | DT_VCENTER;
 unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
     let (ents, pins, hover, scroll, f) = ST.with(|s| { let s = s.borrow(); (layout(&s, cw).0, s.pins.clone(), s.hover, s.scroll, s.fonts) });
     let mut hits: Vec<(RECT, Act)> = vec![];
-    fill(h, &r(0, 0, cw, ch), BG); SetBkMode(h, TRANSPARENT as i32);
+    fill(h, &r(0, 0, cw, ch), BG); vgrad(h, &r(0, 0, cw, (ch * 3 / 4).max(sc(320))), GLOW, BG); SetBkMode(h, TRANSPARENT as i32);
     let (bx, _, btn) = geo(cw);
     for (i, a) in [Act::Min, Act::Max, Act::Close].into_iter().enumerate() { hits.push((btn[i], a)); }
-    let (m, ih, cwid) = (sc(20), sc(128), sc(300));
-    let nc = cols(cw); let iw = (cw - 2 * m) / nc;
-    let pal = [rgb(58, 66, 92), rgb(70, 52, 88), rgb(44, 80, 82), rgb(92, 62, 48), rgb(52, 70, 50), rgb(84, 50, 60)];
+    let (m, ih, cwid, gap) = (sc(20), sc(148), sc(310), sc(16));
+    let nc = cols(cw); let iw = (cw - 2 * m + gap) / nc; let bw = iw - gap;
+    let pal = [rgb(222, 108, 52), rgb(196, 72, 92), rgb(208, 144, 48), rgb(150, 86, 164), rgb(62, 148, 134), rgb(100, 124, 206)];
     if ents.is_empty() { txt(h, "Aucune application trouvée.", r(m, top() + sc(20), cw, top() + sc(50)), f[0], MUTE, DT_SINGLELINE); }
     for e in &ents {
         match *e {
             E::H(t, y) => {
-                let y = top() + y - scroll; if y + sc(40) < top() || y > ch { continue; }
-                txt(h, t, r(m, y, m + sc(300), y + sc(28)), f[2], TEXT, CV);
-                fill(h, &r(m, y + sc(32), cw - m, y + sc(33)), LINE);
+                let y = top() + y - scroll; if y + sc(44) < top() || y > ch { continue; }
+                fill(h, &r(m, y + sc(5), m + sc(4), y + sc(23)), ACCENT);
+                txt(h, t, r(m + sc(14), y, m + sc(300), y + sc(28)), f[2], TEXT, CV);
+                fill(h, &r(m, y + sc(36), cw - m, y + sc(37)), LINE);
             }
             E::I(k, x, y) => {
                 let y = top() + y - scroll; if y + ih < top() || y > ch { continue; }
                 let (a, pin) = (&APPS[k], pins.contains(&k));
-                fill(h, &r(x, y, x + cwid, y + ih), PANEL);
-                if pin { fill(h, &r(x, y, x + sc(3), y + ih), BLUE); }
-                frame(h, &r(x, y, x + iw + 1, y + ih + 1), LINE);
-                fill(h, &r(x + cwid, y, x + cwid + 1, y + ih), LINE);
-                fill(h, &r(x, y + sc(26), x + cwid, y + sc(27)), LINE);
-                txt(h, &format!("V{}", a.ver), r(x + sc(14), y, x + sc(150), y + sc(26)), f[3], MUTE, CV);
-                let gh = r(x + cwid - sc(110), y, x + cwid - sc(10), y + sc(26));
-                txt(h, "GITHUB ↗", gh, f[5], if hover == Some(Act::Gh(k)) { TEXT } else { MUTE }, CV | DT_RIGHT);
+                rrect(h, &r(x, y, x + bw, y + ih), ITEM, LINE, sc(16));
+                let c = r(x + sc(10), y + sc(10), x + cwid, y + ih - sc(10));
+                rrect(h, &c, CARD, if pin { ACCENT } else { rgb(70, 58, 52) }, sc(12));
+                fill(h, &r(c.left + 1, c.top + sc(28), c.right - 1, c.top + sc(29)), LINE);
+                txt(h, &format!("V{}", a.ver), r(c.left + sc(14), c.top, c.left + sc(150), c.top + sc(28)), f[3], MUTE, CV);
+                let gh = r(c.right - sc(110), c.top, c.right - sc(12), c.top + sc(28));
+                txt(h, "GITHUB ↗", gh, f[5], if hover == Some(Act::Gh(k)) { ACCENT } else { MUTE }, CV | DT_RIGHT);
                 hits.push((gh, Act::Gh(k)));
-                let (ix, iy, isz) = (x + sc(14), y + sc(36), sc(40));
-                let np = GetStockObject(NULL_PEN); let op = SelectObject(h, np);
-                let br = CreateSolidBrush(pal[k % 6]); let ob = SelectObject(h, br);
-                RoundRect(h, ix, iy, ix + isz, iy + isz, sc(10), sc(10));
-                SelectObject(h, ob); SelectObject(h, op); DeleteObject(br);
-                txt(h, &a.name[..1].to_uppercase(), r(ix, iy, ix + isz, iy + isz), f[4], TEXT, CV | DT_CENTER);
-                txt(h, a.name, r(x + sc(64), y + sc(34), x + cwid - sc(10), y + sc(56)), f[2], TEXT, CV | DT_END_ELLIPSIS);
-                txt(h, a.plat, r(x + sc(64), y + sc(57), x + cwid - sc(10), y + sc(75)), f[1], MUTE, CV | DT_END_ELLIPSIS);
-                let (by, bh) = (y + sc(90), sc(28));
-                let mo = r(x + cwid - sc(14) - sc(34), by, x + cwid - sc(14), by + bh);
+                let (ix, iy, isz) = (c.left + sc(14), c.top + sc(38), sc(40));
+                rrect(h, &r(ix, iy, ix + isz, iy + isz), pal[k % 6], pal[k % 6], sc(12));
+                txt(h, &a.name[..1].to_uppercase(), r(ix, iy, ix + isz, iy + isz), f[4], rgb(255, 255, 255), CV | DT_CENTER);
+                txt(h, a.name, r(c.left + sc(64), c.top + sc(36), c.right - sc(10), c.top + sc(58)), f[2], TEXT, CV | DT_END_ELLIPSIS);
+                txt(h, a.plat, r(c.left + sc(64), c.top + sc(59), c.right - sc(10), c.top + sc(77)), f[1], MUTE, CV | DT_END_ELLIPSIS);
+                let (by, bh) = (c.bottom - sc(40), sc(28));
+                let mo = r(c.right - sc(12) - sc(34), by, c.right - sc(12), by + bh);
                 let pn = r(mo.left - sc(6) - sc(34), by, mo.left - sc(6), by + bh);
-                let dl = r(x + sc(14), by, pn.left - sc(6), by + bh);
+                let dl = r(c.left + sc(12), by, pn.left - sc(6), by + bh);
                 let busy = matches!(STATE[k].load(Relaxed), 1 | 2);
-                fill(h, &dl, if busy { rgb(150, 152, 160) } else if hover == Some(Act::Dl(k)) { rgb(255, 255, 255) } else { rgb(225, 226, 230) });
-                txt(h, label(k), dl, f[3], 0, CV | DT_CENTER);
+                let dc = if busy { rgb(160, 120, 80) } else if hover == Some(Act::Dl(k)) { rgb(255, 196, 125) } else { ACCENT };
+                rrect(h, &dl, dc, dc, sc(8));
+                txt(h, label(k), dl, f[3], rgb(30, 18, 8), CV | DT_CENTER);
                 for (b, act, lb, on) in [(pn, Act::Pin(k), if pin { "★" } else { "☆" }, pin), (mo, Act::More(k), "···", false)] {
-                    fill(h, &b, rgb(23, 25, 33));
-                    frame(h, &b, if on { BLUE } else if hover == Some(act) { rgb(110, 114, 130) } else { LINE });
-                    txt(h, lb, b, f[5], if on { BLUE } else { TEXT }, CV | DT_CENTER);
+                    rrect(h, &b, rgb(38, 32, 32), if on { ACCENT } else if hover == Some(act) { rgb(130, 110, 98) } else { LINE }, sc(8));
+                    txt(h, lb, b, f[5], if on { ACCENT } else { TEXT }, CV | DT_CENTER);
                     hits.push((b, act));
                 }
                 hits.push((dl, Act::Dl(k)));
-                let (dx, dw) = (x + cwid + sc(20), iw - cwid - sc(36));
-                let hp = measure(h, a.desc, dw, f[0]).min(ih - sc(16)); let dy = y + (ih - hp) / 2;
-                txt(h, a.desc, r(dx, dy, dx + dw, dy + hp), f[0], rgb(200, 203, 212), DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+                let (dx, dw) = (x + cwid + sc(28), bw - cwid - sc(52));
+                let hp = measure(h, a.desc, dw, f[0]).min(ih - sc(30)); let dy = y + (ih - hp) / 2;
+                txt(h, a.desc, r(dx, dy, dx + dw, dy + hp), f[0], rgb(222, 212, 204), DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
             }
         }
     }
     // barre de titre personnalisée
-    fill(h, &r(0, 0, cw, top()), BG); fill(h, &r(0, top() - 1, cw, top()), LINE);
-    txt(h, "COREX", r(sc(16), 0, sc(90), top()), f[2], TEXT, CV);
-    txt(h, "APP SUITE", r(sc(92), 0, sc(220), top()), f[3], MUTE, CV);
-    fill(h, &bx, PANEL); frame(h, &bx, LINE);
+    vgrad(h, &r(0, 0, cw, top()), rgb(40, 27, 21), rgb(26, 20, 18)); fill(h, &r(0, top() - 1, cw, top()), LINE);
+    rrect(h, &r(sc(16), sc(17), sc(30), sc(31)), ACCENT, ACCENT, sc(5));
+    txt(h, "COREX", r(sc(38), 0, sc(110), top()), f[2], TEXT, CV);
+    txt(h, "APP SUITE", r(sc(114), 0, sc(240), top()), f[3], MUTE, CV);
+    rrect(h, &bx, PANEL, LINE, sc(10));
     let (mx, my) = (bx.left + sc(11), bx.top + sc(8));
     let p = CreatePen(PS_SOLID, 1, MUTE); let o1 = SelectObject(h, p); let o2 = SelectObject(h, GetStockObject(NULL_BRUSH));
     Ellipse(h, mx, my, mx + sc(10), my + sc(10)); MoveToEx(h, mx + sc(9), my + sc(9), null_mut()); LineTo(h, mx + sc(14), my + sc(14));
     SelectObject(h, o2); SelectObject(h, o1); DeleteObject(p);
     for (i, b) in btn.iter().enumerate() {
-        if hover == Some([Act::Min, Act::Max, Act::Close][i]) { fill(h, b, if i == 2 { rgb(196, 43, 28) } else { rgb(40, 42, 52) }); }
+        if hover == Some([Act::Min, Act::Max, Act::Close][i]) { fill(h, b, if i == 2 { rgb(196, 43, 28) } else { rgb(60, 46, 40) }); }
         let (cx, cy, d, c) = ((b.left + b.right) / 2, (b.top + b.bottom) / 2, sc(5), TEXT);
         match i {
             0 => line(h, c, cx - d, cy, cx + d + 1, cy),
@@ -257,6 +272,7 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
             _ => { line(h, c, cx - d, cy - d, cx + d + 1, cy + d + 1); line(h, c, cx + d, cy - d, cx - d - 1, cy + d + 1); }
         }
     }
+    if !zoomed { frame(h, &r(0, 0, cw, ch), rgb(74, 60, 52)); }
     ST.with(|s| s.borrow_mut().hits = hits);
 }
 unsafe fn paint(hw: HWND) {
@@ -299,7 +315,16 @@ unsafe fn click(hw: HWND, act: Act) {
         Act::Max => { ShowWindow(hw, if IsZoomed(hw) != 0 { SW_RESTORE } else { SW_MAXIMIZE }); }
         Act::Close => { SendMessageW(hw, WM_CLOSE, 0, 0); }
         Act::Gh(k) => open(APPS[k].gh),
-        Act::Dl(k) => { action(k); InvalidateRect(hw, null(), 0); }
+        Act::Dl(k) => {
+            let a = &APPS[k];
+            if matches!(STATE[k].load(Relaxed), 1 | 2) { return; }
+            if matches!(a.kind, Kind::Setup | Kind::Zip | Kind::Exe) && INST.load(Relaxed) >> k & 1 == 0 {
+                let how = if a.kind == Kind::Setup { "L'installateur sera téléchargé puis lancé." } else { "L'application sera téléchargée, installée dans AppData et ajoutée au menu Démarrer." };
+                let msg = wz(&format!("Installer {} {} ?\n\n{}", a.name, a.ver, how));
+                if MessageBoxW(hw, msg.as_ptr(), wz("Corex Suite").as_ptr(), 0x24) != 6 { return; }
+            }
+            action(k); InvalidateRect(hw, null(), 0);
+        }
         Act::Pin(k) => { ST.with(|s| { let mut s = s.borrow_mut();
             if let Some(p) = s.pins.iter().position(|&i| i == k) { s.pins.remove(p); } else { s.pins.push(k); }
             save_pins(&s.pins); }); relayout(hw); }
@@ -333,7 +358,7 @@ unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_DESTROY => { PostQuitMessage(0); 0 }
         WM_ERASEBKGND => 1,
         WM_PAINT => { paint(hw); 0 }
-        WM_SIZE => { relayout(hw); 0 }
+        WM_SIZE => { round(hw); relayout(hw); 0 }
         WM_APP => { InvalidateRect(hw, null(), 0); 0 }
         WM_GETMINMAXINFO => { (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: sc(900), y: sc(520) }; 0 }
         WM_NCCALCSIZE if wp != 0 => {
@@ -407,6 +432,9 @@ fn main() { unsafe {
     let hw = CreateWindowExW(0, cn.as_ptr(), wz("Corex Suite").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, sc(1500), sc(900), null_mut(), null_mut(), hi, null());
     HWND_G.store(hw as isize, Relaxed);
+    let pref: i32 = 2; // DWMWCP_ROUND (Windows 11) ; sinon repli par région
+    if DwmSetWindowAttribute(hw, 33, &pref as *const i32 as *const c_void, 4) != 0 { USE_RGN.store(true, Relaxed); }
+    round(hw);
     let e = CreateWindowExW(0, wz("EDIT").as_ptr(), null(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL as u32, 0, 0, 10, 10, hw, 100usize as HMENU, hi, null());
     let f0 = ST.with(|s| s.borrow().fonts[0]);
     SendMessageW(e, WM_SETFONT, f0 as usize, 1);
