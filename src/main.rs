@@ -1,10 +1,11 @@
 #![windows_subsystem = "windows"]
-use std::{cell::{Cell, RefCell}, ffi::c_void, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering::Relaxed}};
+use std::{cell::{Cell, RefCell}, ffi::c_void, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::{Mutex, atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering::Relaxed}}};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*};
 use windows_sys::Win32::System::{DataExchange::*, LibraryLoader::*, Memory::*};
 use windows_sys::Win32::UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW};
 
 // Lien du bouton « Obtenir » d'Ultra Booster : mets ici ta page du store Edge si tu en as une.
 const EDGE_STORE: &str = "https://corexinstitut.netlify.app";
@@ -59,11 +60,15 @@ enum Act { Gh(usize), Dl(usize), Pin(usize), More(usize), Min, Max, Close }
 enum E { H(&'static str, i32), I(usize, i32, i32) }
 #[derive(Default)]
 struct St { scroll: i32, query: String, ph: bool, pins: Vec<usize>, hits: Vec<(RECT, Act)>, hover: Option<Act>, edit: isize, brush: isize, fonts: [isize; 6] }
-thread_local! { static ST: RefCell<St> = RefCell::new(St::default()); static SC: Cell<i32> = Cell::new(100); }
+thread_local! { static ST: RefCell<St> = RefCell::new(St::default()); static SC: Cell<i32> = Cell::new(100); static BASE: Cell<i32> = Cell::new(100); static ZOOM: Cell<i32> = Cell::new(100); static BB: Cell<(isize, isize, i32, i32)> = Cell::new((0, 0, 0, 0)); }
 const Z: AtomicU8 = AtomicU8::new(0);
 static STATE: [AtomicU8; APPS.len()] = [Z; APPS.len()]; // 0 repos · 1 téléchargement · 2 installation · 3 échec
 static INST: AtomicU32 = AtomicU32::new(0);
 static HWND_G: AtomicIsize = AtomicIsize::new(0);
+static FOUND: Mutex<Vec<(usize, PathBuf)>> = Mutex::new(Vec::new()); // apps déjà installées + chemin à lancer
+static MANUAL: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+static SCANNING: AtomicBool = AtomicBool::new(false);
+static ORIG_EDIT: AtomicIsize = AtomicIsize::new(0);
 static USE_RGN: AtomicBool = AtomicBool::new(false); // repli coins arrondis (Windows 10)
 
 const BG: u32 = rgb(17, 15, 16); const GLOW: u32 = rgb(58, 36, 24); const PANEL: u32 = rgb(33, 28, 28);
@@ -81,7 +86,58 @@ fn env(k: &str) -> PathBuf { PathBuf::from(std::env::var(k).unwrap_or_else(|_| "
 fn install_dir(a: &App) -> PathBuf { env("LOCALAPPDATA").join("Programs").join(a.name) }
 fn lnk_path(a: &App) -> PathBuf { env("APPDATA").join("Microsoft/Windows/Start Menu/Programs").join(format!("{}.lnk", a.name)) }
 fn q(p: &Path) -> String { p.to_string_lossy().replace('\'', "''") }
-fn refresh() { let mut m = 0u32; for (i, a) in APPS.iter().enumerate() { if matches!(a.kind, Kind::Zip | Kind::Exe) && install_dir(a).exists() { m |= 1 << i; } } INST.store(m, Relaxed); }
+fn norm(s: &str) -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect() }
+// « Corex Aria » doit matcher « Corex Aria 1.2.0 » mais pas « Corex Aria img »
+fn is_match(stem: &str, key: &str) -> bool { let n = norm(stem); n.starts_with(key) && n[key.len()..].chars().all(|c| c.is_ascii_digit() || c == 'v') }
+fn lnk_roots() -> Vec<PathBuf> { vec![env("APPDATA").join("Microsoft/Windows/Start Menu/Programs"), env("PROGRAMDATA").join("Microsoft/Windows/Start Menu/Programs"), env("USERPROFILE").join("Desktop"), env("PUBLIC").join("Desktop")] }
+fn dir_roots() -> Vec<PathBuf> { vec![env("LOCALAPPDATA").join("Programs"), env("LOCALAPPDATA"), env("ProgramFiles"), env("ProgramFiles(x86)"), env("USERPROFILE").join("Downloads"), env("USERPROFILE").join("Desktop"), env("USERPROFILE").join("Documents")] }
+fn walk_lnk(dir: &Path, depth: u8, key: &str) -> Option<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return None };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() { if depth < 3 { if let Some(f) = walk_lnk(&p, depth + 1, key) { return Some(f); } } }
+        else if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("lnk")) && is_match(&p.file_stem().unwrap().to_string_lossy(), key) { return Some(p); }
+    }
+    None
+}
+fn detect(a: &App) -> Option<PathBuf> {
+    let key = norm(a.name);
+    if let Some((_, p)) = MANUAL.lock().unwrap().iter().find(|(n, _)| n == a.name) { if p.exists() { return Some(p.clone()); } }
+    if install_dir(a).exists() { if let Some(e) = find_exe(&install_dir(a), &key) { return Some(e); } }
+    for root in lnk_roots() { if let Some(f) = walk_lnk(&root, 0, &key) { return Some(f); } }
+    for root in dir_roots() {
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if !is_match(&p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), &key) { continue; }
+            if p.is_dir() { if let Some(x) = find_exe(&p, &key) { return Some(x); } }
+            else if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("exe")) { return Some(p); }
+        }
+    }
+    None
+}
+fn refresh() {
+    let (mut m, mut v) = (0u32, vec![]);
+    for (i, a) in APPS.iter().enumerate() { if !matches!(a.kind, Kind::Store | Kind::Web) { if let Some(p) = detect(a) { m |= 1 << i; v.push((i, p)); } } }
+    *FOUND.lock().unwrap() = v; INST.store(m, Relaxed);
+}
+fn rescan() { if SCANNING.swap(true, Relaxed) { return; } std::thread::spawn(|| { refresh(); SCANNING.store(false, Relaxed); notify(); }); }
+fn paths_file() -> PathBuf { env("APPDATA").join("CorexSuite").join("paths.txt") }
+fn load_manual() { if let Ok(t) = std::fs::read_to_string(paths_file()) { *MANUAL.lock().unwrap() = t.lines().filter_map(|l| l.split_once('|')).map(|(n, p)| (n.to_string(), PathBuf::from(p))).collect(); } }
+fn save_manual(name: &str, p: PathBuf) {
+    let mut m = MANUAL.lock().unwrap(); m.retain(|(n, _)| n != name); m.push((name.into(), p));
+    let txt = m.iter().map(|(n, p)| format!("{}|{}", n, p.display())).collect::<Vec<_>>().join("\n");
+    let f = paths_file(); let _ = std::fs::create_dir_all(f.parent().unwrap()); let _ = std::fs::write(f, txt);
+}
+fn zoom_path() -> PathBuf { env("APPDATA").join("CorexSuite").join("zoom.txt") }
+unsafe fn pick_exe(hw: HWND) -> Option<PathBuf> {
+    let mut buf = [0u16; 520]; let filter: Vec<u16> = "Applications (*.exe, *.lnk)\0*.exe;*.lnk\0\0".encode_utf16().collect();
+    let title = wz("Choisir l'application déjà installée");
+    let mut o: OPENFILENAMEW = std::mem::zeroed();
+    o.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32; o.hwndOwner = hw; o.lpstrFilter = filter.as_ptr();
+    o.lpstrFile = buf.as_mut_ptr(); o.nMaxFile = 520; o.lpstrTitle = title.as_ptr(); o.Flags = 0x1000 | 0x800;
+    if GetOpenFileNameW(&mut o) != 0 { let n = buf.iter().position(|&c| c == 0).unwrap_or(0); Some(PathBuf::from(String::from_utf16_lossy(&buf[..n]))) } else { None }
+}
 fn notify() { unsafe { PostMessageW(HWND_G.load(Relaxed) as HWND, WM_APP, 0, 0); } }
 fn set(k: usize, v: u8) { STATE[k].store(v, Relaxed); notify(); }
 fn ps(script: &str) -> bool {
@@ -92,21 +148,28 @@ fn ps(script: &str) -> bool {
 #[link(name = "urlmon")]
 extern "system" { fn URLDownloadToFileW(c: *mut c_void, url: *const u16, file: *const u16, r: u32, cb: *mut c_void) -> i32; }
 fn download(url: &str, f: &Path) -> bool { let (u, p) = (wz(url), wz(&f.to_string_lossy())); unsafe { URLDownloadToFileW(null_mut(), u.as_ptr(), p.as_ptr(), 0, null_mut()) == 0 } }
-fn find_exe(d: &Path) -> Option<PathBuf> {
-    let mut queue = vec![d.to_path_buf()];
+fn find_exe(d: &Path, key: &str) -> Option<PathBuf> {
+    let (mut queue, mut fallback) = (vec![(d.to_path_buf(), 0u8)], None);
     while !queue.is_empty() {
-        let cur = queue.remove(0); let mut dirs = vec![];
-        for e in std::fs::read_dir(&cur).ok()?.flatten() {
+        let (cur, depth) = queue.remove(0);
+        let Ok(rd) = std::fs::read_dir(&cur) else { continue };
+        let mut dirs = vec![];
+        for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() { dirs.push(p); }
-            else if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("exe")) && !p.file_name().unwrap().to_string_lossy().to_lowercase().contains("unins") { return Some(p); }
+            if p.is_dir() { if depth < 3 { dirs.push((p, depth + 1)); } }
+            else if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("exe")) {
+                let n = p.file_stem().unwrap().to_string_lossy().to_lowercase();
+                if n.contains("unins") || n.contains("update") || n.contains("crash") { continue; }
+                if norm(&n).starts_with(key) { return Some(p); }
+                if fallback.is_none() { fallback = Some(p); }
+            }
         }
         queue.extend(dirs);
     }
-    None
+    fallback
 }
 fn shortcut(a: &App) -> bool {
-    let Some(exe) = find_exe(&install_dir(a)) else { return false };
+    let Some(exe) = find_exe(&install_dir(a), &norm(a.name)) else { return false };
     let lnk = lnk_path(a);
     let _ = std::fs::create_dir_all(lnk.parent().unwrap());
     ps(&format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.WorkingDirectory='{}';$s.Save()", q(&lnk), q(&exe), q(exe.parent().unwrap())))
@@ -132,8 +195,10 @@ fn action(k: usize) {
     let a = &APPS[k];
     if matches!(a.kind, Kind::Store | Kind::Web) { return unsafe { open(a.dl) }; }
     if matches!(STATE[k].load(Relaxed), 1 | 2) { return; }
-    if INST.load(Relaxed) >> k & 1 == 1 { if let Some(e) = find_exe(&install_dir(a)) { unsafe { open(&e.to_string_lossy()) } } }
-    else { std::thread::spawn(move || job(k)); }
+    if INST.load(Relaxed) >> k & 1 == 1 {
+        let p = FOUND.lock().unwrap().iter().find(|(i, _)| *i == k).map(|(_, p)| p.clone());
+        if let Some(p) = p { unsafe { launch(&p) } }
+    } else { std::thread::spawn(move || job(k)); }
 }
 fn label(k: usize) -> &'static str {
     match STATE[k].load(Relaxed) { 1 => "TÉLÉCHARGEMENT…", 2 => "INSTALLATION…", 3 => "RÉESSAYER", _ =>
@@ -262,6 +327,8 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
     let p = CreatePen(PS_SOLID, 1, MUTE); let o1 = SelectObject(h, p); let o2 = SelectObject(h, GetStockObject(NULL_BRUSH));
     Ellipse(h, mx, my, mx + sc(10), my + sc(10)); MoveToEx(h, mx + sc(9), my + sc(9), null_mut()); LineTo(h, mx + sc(14), my + sc(14));
     SelectObject(h, o2); SelectObject(h, o1); DeleteObject(p);
+    let z = ZOOM.with(|c| c.get());
+    if z != 100 { txt(h, &format!("{}%", z), r(btn[0].left - sc(70), 0, btn[0].left - sc(8), top()), f[3], MUTE, CV | DT_RIGHT); }
     for (i, b) in btn.iter().enumerate() {
         if hover == Some([Act::Min, Act::Max, Act::Close][i]) { fill(h, b, if i == 2 { rgb(196, 43, 28) } else { rgb(60, 46, 40) }); }
         let (cx, cy, d, c) = ((b.left + b.right) / 2, (b.top + b.bottom) / 2, sc(5), TEXT);
@@ -278,26 +345,80 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
 unsafe fn paint(hw: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed(); let dc = BeginPaint(hw, &mut ps);
     let mut cr: RECT = std::mem::zeroed(); GetClientRect(hw, &mut cr);
-    let (cw, ch) = (cr.right, cr.bottom);
-    let mem = CreateCompatibleDC(dc); let bmp = CreateCompatibleBitmap(dc, cw, ch); let old = SelectObject(mem, bmp);
-    draw(mem, cw, ch, IsZoomed(hw) != 0);
-    BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); EndPaint(hw, &ps);
+    let (cw, ch) = (cr.right.max(1), cr.bottom.max(1));
+    let (mut mem, mut bmp, bw, bh) = BB.with(|b| b.get());
+    if mem == 0 || bw != cw || bh != ch { // tampon d'image réutilisé : recréé seulement si la fenêtre change de taille
+        if mem != 0 { DeleteDC(mem as HDC); DeleteObject(bmp as HGDIOBJ); }
+        let d = CreateCompatibleDC(dc); let b = CreateCompatibleBitmap(dc, cw, ch); SelectObject(d, b);
+        mem = d as isize; bmp = b as isize; BB.with(|x| x.set((mem, bmp, cw, ch)));
+        ps.rcPaint = r(0, 0, cw, ch);
+    }
+    let m = mem as HDC; let rc = ps.rcPaint;
+    SelectClipRgn(m, null_mut()); IntersectClipRect(m, rc.left, rc.top, rc.right, rc.bottom);
+    draw(m, cw, ch, IsZoomed(hw) != 0);
+    BitBlt(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, m, rc.left, rc.top, SRCCOPY);
+    EndPaint(hw, &ps);
+}
+unsafe fn clamp_scroll(hw: HWND) -> i32 {
+    let mut cr: RECT = std::mem::zeroed(); GetClientRect(hw, &mut cr);
+    ST.with(|s| { let mut s = s.borrow_mut(); let total = layout(&s, cr.right).1;
+        let n = s.scroll.clamp(0, (total - (cr.bottom - top())).max(0)); s.scroll = n; n })
 }
 unsafe fn relayout(hw: HWND) {
     let mut cr: RECT = std::mem::zeroed(); GetClientRect(hw, &mut cr);
     let (_, ed, _) = geo(cr.right);
     let e = ST.with(|s| s.borrow().edit);
     if e != 0 { MoveWindow(e as HWND, ed.left, ed.top, ed.right - ed.left, ed.bottom - ed.top, 1); }
-    ST.with(|s| { let mut s = s.borrow_mut(); let total = layout(&s, cr.right).1;
-        s.scroll = s.scroll.clamp(0, (total - (cr.bottom - top())).max(0)); });
+    clamp_scroll(hw);
     InvalidateRect(hw, null(), 0);
+}
+unsafe fn make_fonts() -> [isize; 6] {
+    let font = |sz: i32, wt: i32, face: &str| CreateFontW(-sc(sz), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, wz(face).as_ptr()) as isize;
+    [font(14, 400, "Segoe UI"), font(12, 400, "Segoe UI"), font(17, 700, "Segoe UI"), font(11, 400, "Consolas"), font(20, 700, "Segoe UI"), font(12, 400, "Segoe UI Symbol")]
+}
+unsafe fn zoom(hw: HWND, z: i32) {
+    let z = z.clamp(60, 200); let old = ZOOM.with(|c| c.get()); if z == old { return; }
+    ZOOM.with(|c| c.set(z)); SC.with(|c| c.set(BASE.with(|b| b.get()) * z / 100));
+    let nf = make_fonts();
+    let (of, e) = ST.with(|s| { let mut s = s.borrow_mut(); s.scroll = s.scroll * z / old; let o = s.fonts; s.fonts = nf; (o, s.edit) });
+    SendMessageW(e as HWND, WM_SETFONT, nf[0] as usize, 1);
+    for f in of { DeleteObject(f as HGDIOBJ); }
+    let zp = zoom_path(); let _ = std::fs::create_dir_all(zp.parent().unwrap()); let _ = std::fs::write(zp, z.to_string());
+    round(hw); relayout(hw);
+}
+unsafe fn zoom_by(hw: HWND, d: i32) { zoom(hw, ZOOM.with(|c| c.get()) + d) }
+unsafe fn inval_act(hw: HWND, a: Option<Act>) {
+    let Some(a) = a else { return };
+    if let Some(b) = ST.with(|s| s.borrow().hits.iter().find(|(_, x)| *x == a).map(|(b, _)| *b)) { InvalidateRect(hw, &b, 0); }
+}
+// Ctrl+Retour arrière / Ctrl+Suppr : vide la recherche · Ctrl+A : tout sélectionner · Ctrl +/-/0 : zoom
+unsafe extern "system" fn edit_proc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let ctrl = GetKeyState(0x11) < 0;
+    match m {
+        WM_KEYDOWN if ctrl => match wp as u32 {
+            0x2E | 0x08 => { SetWindowTextW(hw, wz("").as_ptr()); return 0; }
+            0x41 => { SendMessageW(hw, 0xB1, 0, -1); return 0; }
+            0xBB | 0x6B => { zoom_by(GetParent(hw), 10); return 0; }
+            0xBD | 0x6D => { zoom_by(GetParent(hw), -10); return 0; }
+            0x30 | 0x60 => { zoom(GetParent(hw), 100); return 0; }
+            _ => {}
+        },
+        WM_CHAR if ctrl && matches!(wp, 0x7f | 0x01) => return 0,
+        _ => {}
+    }
+    CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(ORIG_EDIT.load(Relaxed)), hw, m, wp, lp)
 }
 
 // ---------- Actions ----------
 fn hit_at(x: i32, y: i32) -> Option<Act> {
     ST.with(|s| s.borrow().hits.iter().find(|(b, a)| x >= b.left && x < b.right && y >= b.top && y < b.bottom
         && (y >= top() || matches!(a, Act::Min | Act::Max | Act::Close))).map(|(_, a)| *a))
+}
+unsafe fn launch(p: &Path) {
+    let (o, f) = (wz("open"), wz(&p.to_string_lossy()));
+    let d = p.parent().map(|d| wz(&d.to_string_lossy()));
+    let dp = match &d { Some(v) if p.extension().map_or(false, |e| e.eq_ignore_ascii_case("exe")) => v.as_ptr(), _ => null() };
+    ShellExecuteW(null_mut(), o.as_ptr(), f.as_ptr(), null(), dp, SW_SHOWNORMAL);
 }
 unsafe fn open(u: &str) { let (o, f) = (wz("open"), wz(u)); ShellExecuteW(null_mut(), o.as_ptr(), f.as_ptr(), null(), null(), SW_SHOWNORMAL); }
 unsafe fn copy(hw: HWND, t: &str) {
@@ -330,11 +451,12 @@ unsafe fn click(hw: HWND, act: Act) {
             save_pins(&s.pins); }); relayout(hw); }
         Act::More(k) => {
             let Some(b) = ST.with(|s| s.borrow().hits.iter().find(|(_, a)| *a == Act::More(k)).map(|(b, _)| *b)) else { return };
-            let a = &APPS[k]; let installed = INST.load(Relaxed) >> k & 1 == 1;
+            let a = &APPS[k]; let installed = install_dir(a).exists();
             let hm = CreatePopupMenu();
             let mut items = vec![(1usize, "Copier le lien de téléchargement"), (2, "Code source"), (3, "Site Corex Institut")];
             if !a.more.is_empty() { items.push((4, "Plus d'infos")); }
             if installed { items.push((5, "Désinstaller")); }
+            if !matches!(a.kind, Kind::Store | Kind::Web) { items.push((6, "Définir l'emplacement…")); }
             for (id, t) in items { let w = wz(t); AppendMenuW(hm, MF_STRING, id, w.as_ptr()); }
             let mut p = POINT { x: b.left, y: b.bottom }; ClientToScreen(hw, &mut p);
             let cmd = TrackPopupMenu(hm, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, 0, hw, null());
@@ -344,12 +466,13 @@ unsafe fn click(hw: HWND, act: Act) {
                 4 => { MessageBoxW(hw, wz(a.more).as_ptr(), wz(a.name).as_ptr(), 0x40); }
                 5 => if MessageBoxW(hw, wz(&format!("Désinstaller {} ?", a.name)).as_ptr(), wz("Corex Suite").as_ptr(), 0x24) == 6 {
                     let _ = std::fs::remove_dir_all(install_dir(a)); let _ = std::fs::remove_file(lnk_path(a)); refresh(); InvalidateRect(hw, null(), 0); },
+                6 => { if let Some(p) = pick_exe(hw) { save_manual(a.name, p); rescan(); } }
                 _ => {}
             }
         }
     }
 }
-unsafe fn clear_hover(hw: HWND) { if ST.with(|s| { let mut s = s.borrow_mut(); let c = s.hover.is_some(); s.hover = None; c }) { InvalidateRect(hw, null(), 0); } }
+unsafe fn clear_hover(hw: HWND) { let o = ST.with(|s| s.borrow_mut().hover.take()); inval_act(hw, o); }
 unsafe fn edit_text(e: isize) -> String { let mut b = [0u16; 256]; let n = GetWindowTextW(e as HWND, b.as_mut_ptr(), 256).max(0) as usize; String::from_utf16_lossy(&b[..n]) }
 
 unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -359,6 +482,11 @@ unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_ERASEBKGND => 1,
         WM_PAINT => { paint(hw); 0 }
         WM_SIZE => { round(hw); relayout(hw); 0 }
+        WM_ACTIVATEAPP => { if wp != 0 { rescan(); } 0 }
+        WM_KEYDOWN if GetKeyState(0x11) < 0 => {
+            match wp as u32 { 0xBB | 0x6B => zoom_by(hw, 10), 0xBD | 0x6D => zoom_by(hw, -10), 0x30 | 0x60 => zoom(hw, 100), 0x46 => { SetFocus(ST.with(|s| s.borrow().edit) as HWND); } _ => {} }
+            0
+        }
         WM_APP => { InvalidateRect(hw, null(), 0); 0 }
         WM_GETMINMAXINFO => { (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: sc(900), y: sc(520) }; 0 }
         WM_NCCALCSIZE if wp != 0 => {
@@ -387,14 +515,24 @@ unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         0x02A3 => { clear_hover(hw); 0 } // WM_MOUSELEAVE
         WM_MOUSEWHEEL => {
             let d = ((wp >> 16) & 0xffff) as i16 as i32;
-            ST.with(|s| s.borrow_mut().scroll -= d * sc(60) / 120);
-            relayout(hw); 0
+            if wp & 0x0008 != 0 { zoom_by(hw, if d > 0 { 10 } else { -10 }); return 0; } // Ctrl + molette = zoom
+            let before = ST.with(|s| s.borrow().scroll);
+            ST.with(|s| s.borrow_mut().scroll = before - d * sc(60) / 120);
+            let after = clamp_scroll(hw);
+            if after != before { // on décale les pixels et on ne redessine que la bande découverte (la barre de titre n'est pas touchée)
+                let mut cr: RECT = std::mem::zeroed(); GetClientRect(hw, &mut cr);
+                let area = r(0, top(), cr.right, cr.bottom);
+                if ST.with(|s| s.borrow_mut().hover.take()).is_some() { InvalidateRect(hw, &area, 0); }
+                else { ScrollWindowEx(hw, 0, before - after, &area, &area, null_mut(), null_mut(), SW_INVALIDATE); }
+            }
+            0
         }
         WM_MOUSEMOVE => {
             let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hw, dwHoverTime: 0 };
             TrackMouseEvent(&mut t);
             let a = hit_at(lx, ly);
-            if ST.with(|s| { let mut s = s.borrow_mut(); let c = s.hover != a; s.hover = a; c }) { InvalidateRect(hw, null(), 0); }
+            let old = ST.with(|s| { let mut s = s.borrow_mut(); let o = s.hover; if o != a { s.hover = a; Some(o) } else { None } });
+            if let Some(o) = old { inval_act(hw, o); inval_act(hw, a); }
             0
         }
         WM_SETCURSOR if (lp & 0xffff) as u32 == HTCLIENT && ST.with(|s| s.borrow().hover.is_some()) => { SetCursor(LoadCursorW(null_mut(), IDC_HAND)); 1 }
@@ -417,20 +555,21 @@ unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
 fn main() { unsafe {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let sdc = GetDC(null_mut()); let dpi = GetDeviceCaps(sdc, 88); ReleaseDC(null_mut(), sdc);
-    SC.with(|c| c.set(dpi * 100 / 96));
-    let font = |sz: i32, wt: i32, face: &str| CreateFontW(-sc(sz), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, wz(face).as_ptr()) as isize;
+    let base = dpi * 100 / 96; BASE.with(|b| b.set(base));
+    let z = std::fs::read_to_string(zoom_path()).ok().and_then(|t| t.trim().parse::<i32>().ok()).unwrap_or(100).clamp(60, 200);
+    ZOOM.with(|c| c.set(z)); SC.with(|c| c.set(base * z / 100));
     ST.with(|s| { let mut s = s.borrow_mut();
         s.pins = load_pins(); s.brush = CreateSolidBrush(PANEL) as isize; s.ph = true;
-        s.fonts = [font(14, 400, "Segoe UI"), font(12, 400, "Segoe UI"), font(17, 700, "Segoe UI"), font(11, 400, "Consolas"), font(20, 700, "Segoe UI"), font(12, 400, "Segoe UI Symbol")]; });
-    refresh();
+        s.fonts = make_fonts(); });
+    load_manual();
     let hi = GetModuleHandleW(null());
     let cn = wz("CorexSuite");
     let mut wc: WNDCLASSW = std::mem::zeroed();
     wc.lpfnWndProc = Some(wndproc); wc.hInstance = hi; wc.lpszClassName = cn.as_ptr();
     wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
     RegisterClassW(&wc);
-    let hw = CreateWindowExW(0, cn.as_ptr(), wz("Corex Suite").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-        CW_USEDEFAULT, CW_USEDEFAULT, sc(1500), sc(900), null_mut(), null_mut(), hi, null());
+    let hw = CreateWindowExW(0, cn.as_ptr(), wz("Corex Suite").as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
+        CW_USEDEFAULT, CW_USEDEFAULT, base * 15, base * 9, null_mut(), null_mut(), hi, null());
     HWND_G.store(hw as isize, Relaxed);
     let pref: i32 = 2; // DWMWCP_ROUND (Windows 11) ; sinon repli par région
     if DwmSetWindowAttribute(hw, 33, &pref as *const i32 as *const c_void, 4) != 0 { USE_RGN.store(true, Relaxed); }
@@ -440,6 +579,8 @@ fn main() { unsafe {
     SendMessageW(e, WM_SETFONT, f0 as usize, 1);
     ST.with(|s| s.borrow_mut().edit = e as isize);
     SetWindowTextW(e, wz(PLACEHOLDER).as_ptr());
+    ORIG_EDIT.store(SetWindowLongPtrW(e, GWLP_WNDPROC, edit_proc as usize as isize), Relaxed);
+    rescan();
     SetWindowPos(hw, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     relayout(hw);
     let mut msg: MSG = std::mem::zeroed();
