@@ -68,7 +68,7 @@ static SUITE_ICON: &[u8] = include_bytes!("../assets/icons/suite.bgra");
 #[derive(Clone, Copy, PartialEq)]
 enum Dlg { Install(usize), Uninstall(usize), Info(usize), License }
 #[derive(Clone, Copy, PartialEq)]
-enum Act { Gh(usize), Dl(usize), Pin(usize), More(usize), Min, Max, Close, MenuItem(u8), Scrim, DlgOk, DlgCancel, License }
+enum Act { Gh(usize), Dl(usize), Pin(usize), More(usize), Min, Max, Close, MenuItem(u8), Scrim, DlgOk, DlgCancel, License, Panel }
 enum E { H(&'static str, i32), I(usize, i32, i32), Footer(i32) }
 #[derive(Default)]
 struct St { scroll: i32, query: String, ph: bool, pins: Vec<usize>, hits: Vec<(RECT, Act)>, hover: Option<Act>, edit: isize, brush: isize, fonts: [isize; 6], menu: Option<(usize, RECT)>, dlg: Option<Dlg> }
@@ -527,6 +527,7 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
             txt(h, lb, r(ir.left + sc(12), ir.top, ir.right - sc(8), ir.bottom), f[0], if *id == 5 { rgb(255, 128, 112) } else { TEXT }, CV);
             over.push((ir, act));
         }
+        over.push((r(mx, my, mx + mw, my + mh), Act::Panel));
         over.push((r(0, top(), cw, ch), Act::Scrim));
     }
     if let Some(d) = dlg {
@@ -552,6 +553,7 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
             rrect(h, &cr, rgb(38, 32, 32), if hover == Some(Act::DlgCancel) { rgb(140, 118, 104) } else { LINE }, sc(9));
             txt(h, "CANCEL", cr, f[3], TEXT, CV | DT_CENTER); over.push((cr, Act::DlgCancel));
         }
+        over.push((r(dx, dy, dx + dw, dy + dh), Act::Panel));
         over.push((r(0, top(), cw, ch), Act::Scrim));
     }
     if !over.is_empty() { over.extend(hits); hits = over; }
@@ -693,7 +695,9 @@ unsafe fn click(hw: HWND, act: Act) {
             }
         }
         Act::License => open_dlg(hw, Dlg::License),
-        Act::Scrim | Act::DlgCancel => close_overlay(hw),
+        Act::Panel => {}
+        Act::Scrim => { if ST.with(|s| s.borrow().dlg.is_none()) { close_overlay(hw); } }
+        Act::DlgCancel => close_overlay(hw),
         Act::DlgOk => {
             let d = ST.with(|s| s.borrow().dlg); close_overlay(hw);
             match d {
@@ -773,7 +777,7 @@ unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             if let Some(o) = old { inval_act(hw, o); inval_act(hw, a); }
             0
         }
-        WM_SETCURSOR if (lp & 0xffff) as u32 == HTCLIENT && ST.with(|s| matches!(s.borrow().hover, Some(a) if a != Act::Scrim)) => { SetCursor(LoadCursorW(null_mut(), IDC_HAND)); 1 }
+        WM_SETCURSOR if (lp & 0xffff) as u32 == HTCLIENT && ST.with(|s| matches!(s.borrow().hover, Some(a) if a != Act::Scrim && a != Act::Panel)) => { SetCursor(LoadCursorW(null_mut(), IDC_HAND)); 1 }
         WM_LBUTTONDOWN => { SetFocus(hw); if let Some(a) = hit_at(lx, ly) { click(hw, a); } 0 }
         WM_COMMAND if (wp & 0xffff) == 100 => {
             let (e, ph) = ST.with(|s| { let s = s.borrow(); (s.edit, s.ph) });
