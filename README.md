@@ -26,6 +26,10 @@ Windows 10 or 11 (64-bit) and an internet connection to download apps. PowerShel
 Nothing is tied to a specific PC or user: all paths come from the current user's environment and registry.
 Settings are stored in `%APPDATA%\CorexSuite` (pins, zoom, manual app locations).
 
+## App icons
+
+The card icons are embedded in the exe from `assets/icons/*.bgra` (128x128 premultiplied BGRA images made from the apps' `.ico` files). **Commit the whole `assets` folder**, the build needs it. An app without an icon file gets a colored tile with its initial.
+
 ## Build
 
 ```powershell

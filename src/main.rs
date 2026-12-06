@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-use std::{cell::{Cell, RefCell}, ffi::c_void, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::{Mutex, atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering::Relaxed}}};
+use std::{cell::{Cell, RefCell}, collections::HashMap, ffi::c_void, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::{Mutex, atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering::Relaxed}}};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*};
 use windows_sys::Win32::System::{DataExchange::*, LibraryLoader::*, Memory::*};
@@ -30,7 +30,7 @@ const APPS: [App; 13] = [
  app("Sonora","1.0.0","Windows",Kind::Exe,0,g!("Sonora"),g!("Sonora/releases/download/v1.0.0/sonora.exe"),
   "An audio player for your music and podcasts. Sound only, no video: the interface stays light, fast and free of unnecessary elements.",
   "To fill Sonora, download your music and podcasts with YT_install. Like it, Sonora works without administrator rights."),
- app("Ultra Booster","9.7","Chrome, Edge, Brave, Opera",Kind::Store,0,"https://codeberg.org/glito/Code_Ultra_Booster_V9",EDGE_STORE,
+ app("Ultra Booster V9","1.0","Chrome, Edge, Brave, Opera",Kind::Store,0,"https://codeberg.org/glito/Code_Ultra_Booster_V9",EDGE_STORE,
   "An extension that optimizes the sites you use every day: YouTube, Instagram, TikTok, Snapchat, Facebook, X, and AI sites like ChatGPT, Claude and Gemini.",
   "The extension stays light, needs no complex setup, and only asks for the permissions it needs to work."),
  app("Corex Nuage","1.2.0","Desktop",Kind::Setup,0,g!("Corex-Nuage"),g!("Corex-Nuage/releases/download/v1.2.0/Corex.Nuage.setup.exe"),
@@ -56,12 +56,22 @@ const APPS: [App; 13] = [
   "DeepSeek, the AI assistant, in a Windows app: chat and ask your questions without going through the browser.",""),
 ];
 
+// App icons: 128x128 premultiplied BGRA images generated from the .ico files (assets/icons). Same order as APPS.
+static ICONS: [&[u8]; 13] = [
+    include_bytes!("../assets/icons/yt-install.bgra"), include_bytes!("../assets/icons/sonora.bgra"), include_bytes!("../assets/icons/ultra-booster.bgra"),
+    include_bytes!("../assets/icons/corex-nuage.bgra"), include_bytes!("../assets/icons/blockdeck.bgra"), include_bytes!("../assets/icons/plants-vs-zombies.bgra"),
+    &[], // Corex AI: no icon yet (a colored tile with its initial is drawn instead)
+    include_bytes!("../assets/icons/corex-aria.bgra"), include_bytes!("../assets/icons/corex-aria-img.bgra"), include_bytes!("../assets/icons/corex-aria-vd.bgra"),
+    include_bytes!("../assets/icons/corex-xorion.bgra"), include_bytes!("../assets/icons/corex-meta.bgra"), include_bytes!("../assets/icons/corex-deepseek.bgra"),
+];
+static SUITE_ICON: &[u8] = include_bytes!("../assets/icons/suite.bgra");
+
 #[derive(Clone, Copy, PartialEq)]
 enum Act { Gh(usize), Dl(usize), Pin(usize), More(usize), Min, Max, Close }
 enum E { H(&'static str, i32), I(usize, i32, i32) }
 #[derive(Default)]
 struct St { scroll: i32, query: String, ph: bool, pins: Vec<usize>, hits: Vec<(RECT, Act)>, hover: Option<Act>, edit: isize, brush: isize, fonts: [isize; 6] }
-thread_local! { static ST: RefCell<St> = RefCell::new(St::default()); static SC: Cell<i32> = Cell::new(100); static BASE: Cell<i32> = Cell::new(100); static ZOOM: Cell<i32> = Cell::new(100); static BB: Cell<(isize, isize, i32, i32)> = Cell::new((0, 0, 0, 0)); static BGC: Cell<(isize, isize)> = Cell::new((0, 0)); }
+thread_local! { static ST: RefCell<St> = RefCell::new(St::default()); static SC: Cell<i32> = Cell::new(100); static BASE: Cell<i32> = Cell::new(100); static ZOOM: Cell<i32> = Cell::new(100); static BB: Cell<(isize, isize, i32, i32)> = Cell::new((0, 0, 0, 0)); static BGC: Cell<(isize, isize)> = Cell::new((0, 0)); static ICACHE: RefCell<HashMap<(usize, i32), isize>> = RefCell::new(HashMap::new()); }
 const Z: AtomicU8 = AtomicU8::new(0);
 static STATE: [AtomicU8; APPS.len()] = [Z; APPS.len()]; // 0 idle · 1 downloading · 2 installing · 3 failed
 static INST: AtomicU32 = AtomicU32::new(0);
@@ -317,8 +327,8 @@ fn load_pins() -> Vec<usize> { std::fs::read_to_string(pins_path()).map(|t| t.li
 fn geo(cw: i32) -> (RECT, RECT, [RECT; 3]) {
     let (tb, bw) = (top(), sc(46));
     let btn = [r(cw - 3 * bw, 0, cw - 2 * bw, tb), r(cw - 2 * bw, 0, cw - bw, tb), r(cw - bw, 0, cw, tb)];
-    let w = sc(440).min(cw - sc(230) - 3 * bw - sc(16)).max(sc(120));
-    let l = ((cw - w) / 2).max(sc(230));
+    let w = sc(440).min(cw - sc(270) - 3 * bw - sc(16)).max(sc(120));
+    let l = ((cw - w) / 2).max(sc(270));
     let bx = r(l, sc(9), l + w, sc(9) + sc(30));
     (bx, r(bx.left + sc(32), bx.top + sc(6), bx.right - sc(10), bx.bottom - sc(5)), btn)
 }
@@ -352,6 +362,40 @@ unsafe fn measure(h: HDC, t: &str, wd: i32, font: isize) -> i32 {
 }
 const CV: u32 = DT_SINGLELINE | DT_VCENTER;
 
+// Box-filter downscale (premultiplied data, so averaging is correct); the result is cached per size.
+fn scale_icon(src: &[u8], dw: i32) -> Vec<u8> {
+    let sw = 128i32; let mut out = vec![0u8; (dw * dw * 4) as usize]; let r = sw as f32 / dw as f32;
+    for y in 0..dw { for x in 0..dw {
+        let (fx0, fy0) = (x as f32 * r, y as f32 * r); let (fx1, fy1) = (fx0 + r.max(1.0), fy0 + r.max(1.0));
+        let (x0, x1, y0, y1) = (fx0 as i32, (fx1.ceil() as i32).min(sw), fy0 as i32, (fy1.ceil() as i32).min(sw));
+        let (mut acc, mut n) = ([0u32; 4], 0u32);
+        for sy in y0..y1 { for sx in x0..x1 { let o = ((sy * sw + sx) * 4) as usize; for c in 0..4 { acc[c] += src[o + c] as u32; } n += 1; } }
+        let (n, o) = (n.max(1), ((y * dw + x) * 4) as usize);
+        for c in 0..4 { out[o + c] = (acc[c] / n) as u8; }
+    } }
+    out
+}
+unsafe fn icon_bmp(dc: HDC, id: usize, px: i32) -> isize {
+    if let Some(b) = ICACHE.with(|c| c.borrow().get(&(id, px)).copied()) { return b; }
+    let src: &[u8] = if id == 99 { SUITE_ICON } else if id < ICONS.len() { ICONS[id] } else { &[] };
+    if src.len() != 128 * 128 * 4 || px < 4 { return 0; }
+    let data = scale_icon(src, px);
+    let mut bmi: BITMAPINFO = std::mem::zeroed();
+    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = px; bmi.bmiHeader.biHeight = -px; bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32;
+    let mut bits: *mut c_void = null_mut();
+    let bmp = CreateDIBSection(dc, &bmi, 0, &mut bits, null_mut(), 0);
+    if bmp.is_null() || bits.is_null() { return 0; }
+    std::ptr::copy_nonoverlapping(data.as_ptr(), bits as *mut u8, data.len());
+    ICACHE.with(|c| c.borrow_mut().insert((id, px), bmp as isize)); bmp as isize
+}
+unsafe fn clear_icons() { ICACHE.with(|c| { for (_, b) in c.borrow_mut().drain() { DeleteObject(b as HGDIOBJ); } }); }
+unsafe fn draw_icon(h: HDC, id: usize, x: i32, y: i32, px: i32) -> bool {
+    let bmp = icon_bmp(h, id, px); if bmp == 0 { return false; }
+    let m = CreateCompatibleDC(h); let old = SelectObject(m, bmp as HGDIOBJ);
+    AlphaBlend(h, x, y, px, px, m, 0, 0, px, px, BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 });
+    SelectObject(m, old); DeleteDC(m); true
+}
 unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
     let (ents, pins, hover, scroll, f) = ST.with(|s| { let s = s.borrow(); (layout(&s, cw).0, s.pins.clone(), s.hover, s.scroll, s.fonts) });
     let mut hits: Vec<(RECT, Act)> = vec![];
@@ -384,8 +428,10 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
                 txt(h, "GITHUB ↗", gh, f[5], if hover == Some(Act::Gh(k)) { ACCENT } else { MUTE }, CV | DT_RIGHT);
                 hits.push((gh, Act::Gh(k)));
                 let (ix, iy, isz) = (c.left + sc(14), c.top + sc(38), sc(40));
-                rrect(h, &r(ix, iy, ix + isz, iy + isz), pal[k % 6], pal[k % 6], sc(12));
-                txt(h, &a.name[..1].to_uppercase(), r(ix, iy, ix + isz, iy + isz), f[4], rgb(255, 255, 255), CV | DT_CENTER);
+                if !draw_icon(h, k, ix, iy, isz) {
+                    rrect(h, &r(ix, iy, ix + isz, iy + isz), pal[k % 6], pal[k % 6], sc(12));
+                    txt(h, &a.name[..1].to_uppercase(), r(ix, iy, ix + isz, iy + isz), f[4], rgb(255, 255, 255), CV | DT_CENTER);
+                }
                 txt(h, a.name, r(c.left + sc(64), c.top + sc(36), c.right - sc(10), c.top + sc(58)), f[2], TEXT, CV | DT_END_ELLIPSIS);
                 txt(h, a.plat, r(c.left + sc(64), c.top + sc(59), c.right - sc(10), c.top + sc(77)), f[1], MUTE, CV | DT_END_ELLIPSIS);
                 let (by, bh) = (c.bottom - sc(40), sc(28));
@@ -410,9 +456,9 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
     }
     // custom title bar
     vgrad(h, &r(0, 0, cw, top()), rgb(40, 27, 21), rgb(26, 20, 18)); fill(h, &r(0, top() - 1, cw, top()), LINE);
-    rrect(h, &r(sc(16), sc(17), sc(30), sc(31)), ACCENT, ACCENT, sc(5));
-    txt(h, "COREX", r(sc(38), 0, sc(110), top()), f[2], TEXT, CV);
-    txt(h, "APP SUITE", r(sc(114), 0, sc(240), top()), f[3], MUTE, CV);
+    if !draw_icon(h, 99, sc(14), sc(12), sc(24)) { rrect(h, &r(sc(16), sc(17), sc(30), sc(31)), ACCENT, ACCENT, sc(5)); }
+    txt(h, "COREX", r(sc(46), 0, sc(118), top()), f[2], TEXT, CV);
+    txt(h, "APP SUITE", r(sc(124), 0, sc(260), top()), f[3], MUTE, CV);
     rrect(h, &bx, PANEL, LINE, sc(10));
     let (mx, my) = (bx.left + sc(11), bx.top + sc(8));
     let p = CreatePen(PS_SOLID, 1, MUTE); let o1 = SelectObject(h, p); let o2 = SelectObject(h, GetStockObject(NULL_BRUSH));
@@ -479,6 +525,7 @@ unsafe fn zoom(hw: HWND, z: i32) {
     let (of, e) = ST.with(|s| { let mut s = s.borrow_mut(); s.scroll = s.scroll * z / old; let o = s.fonts; s.fonts = nf; (o, s.edit) });
     SendMessageW(e as HWND, WM_SETFONT, nf[0] as usize, 1);
     for f in of { DeleteObject(f as HGDIOBJ); }
+    clear_icons();
     let zp = zoom_path(); let _ = std::fs::create_dir_all(zp.parent().unwrap()); let _ = std::fs::write(zp, z.to_string());
     round(hw); relayout(hw);
 }
