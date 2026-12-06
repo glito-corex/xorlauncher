@@ -14,7 +14,7 @@ The catalog comes from [corexinstitut.netlify.app](https://corexinstitut.netlify
   - installer `.exe`: downloaded to `%TEMP%\CorexSuite` and launched, the user finishes the setup
   - `.zip` / portable `.exe`: downloaded, extracted to `%LOCALAPPDATA%\Programs\<App>` and added to the Start menu (searchable from Windows)
   - browser extensions (Ultra Booster): opens the download page, the user installs it themselves
-- A confirmation is shown before every installation
+- Custom popups in the app's own style (the "..." menu and every dialog): confirmation before every installation or uninstall, app info, and a **LICENSE** button at the bottom of the page that opens the license text
 - **Detects apps that are already installed**, on any PC: Windows' installed apps list, Start menu, Desktop, Program Files, AppData, Downloads. The button then shows **LAUNCH**. If an app is not found, use "Set location..." in its "..." menu
 - Search, pin (saved), uninstall, copy download link, zoom (Ctrl + mouse wheel or Ctrl +/-/0)
 - Shortcuts in the search box: Ctrl+Backspace or Ctrl+Delete clears it, Ctrl+A selects all, Ctrl+F focuses it

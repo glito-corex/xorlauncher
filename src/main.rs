@@ -12,6 +12,8 @@ use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW}
 const EDGE_STORE: &str = "https://corexinstitut.netlify.app";
 const SITE: &str = "https://corexinstitut.netlify.app";
 const PLACEHOLDER: &str = "Search apps...";
+const FOOTER_TEXT: &str = "© 2026 Corex Institut – MIT License";
+const LICENSE_TEXT: &str = "MIT License\n\nCopyright (c) 2026 Corex Institut\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
 const CATS: [&str; 3] = ["Tools", "Games", "AI"];
 
 macro_rules! g { ($a:expr) => { concat!("https://github.com/glito-corex/", $a) }; }
@@ -23,7 +25,7 @@ struct App { name: &'static str, ver: &'static str, plat: &'static str, kind: Ki
 const fn app(name: &'static str, ver: &'static str, plat: &'static str, kind: Kind, cat: usize, gh: &'static str, dl: &'static str, desc: &'static str, more: &'static str) -> App {
     App { name, ver, plat, kind, cat, gh, dl, desc, more }
 }
-const APPS: [App; 13] = [
+const APPS: [App; 12] = [
  app("YT_install","1.0.0","Windows",Kind::Zip,0,g!("yt-install"),g!("yt-install/releases/download/v1.0.0/YT-install.zip"),
   "Get music or videos from a YouTube link or playlist. Paste the address and the program does the rest, saving the files to your device.",
   "YT_install runs with standard user rights: you don’t need to launch it as administrator. It relies on the IXD library, described in the documentation."),
@@ -39,8 +41,6 @@ const APPS: [App; 13] = [
   "A Windows app made for Minecraft players, with a blocky look inspired by the game.",""),
  app("Plants vs Zombies","1.0.0","Windows",Kind::Setup,1,g!("Plants-vs-Zombies"),g!("Plants-vs-Zombies/releases/download/v1.0.0/Plant-VS-Zombies.Setup.exe"),
   "The garden-defense game, as a desktop version. Install it and play, no browser needed.",""),
- app("Corex AI","Web","Browser",Kind::Web,2,g!("Corex-Aria"),"https://corexinstitut.netlify.app/corexai",
-  "An assistant that answers your questions, searches the internet and reads your images and files, plus an image generator. Available in the browser and as an app.",""),
  app("Corex Aria","1.2.0","Desktop, Android",Kind::Setup,2,g!("Corex-Aria"),g!("Corex-Aria/releases/download/v1.2.0/Corex.Aria.setup.exe"),
   "The assistant for desktop and Android. It helps you, does research and reads the files and images from Corex Nuage and Corex Aria img.",""),
  app("Corex Aria img","1.2.0","Windows",Kind::Setup,2,g!("Corex-Aria-Img"),g!("Corex-Aria-Img/releases/download/v1.2.0/Corex.Aria.img.setup.exe"),
@@ -57,20 +57,21 @@ const APPS: [App; 13] = [
 ];
 
 // App icons: 128x128 premultiplied BGRA images generated from the .ico files (assets/icons). Same order as APPS.
-static ICONS: [&[u8]; 13] = [
+static ICONS: [&[u8]; 12] = [
     include_bytes!("../assets/icons/yt-install.bgra"), include_bytes!("../assets/icons/sonora.bgra"), include_bytes!("../assets/icons/ultra-booster.bgra"),
     include_bytes!("../assets/icons/corex-nuage.bgra"), include_bytes!("../assets/icons/blockdeck.bgra"), include_bytes!("../assets/icons/plants-vs-zombies.bgra"),
-    &[], // Corex AI: no icon yet (a colored tile with its initial is drawn instead)
     include_bytes!("../assets/icons/corex-aria.bgra"), include_bytes!("../assets/icons/corex-aria-img.bgra"), include_bytes!("../assets/icons/corex-aria-vd.bgra"),
     include_bytes!("../assets/icons/corex-xorion.bgra"), include_bytes!("../assets/icons/corex-meta.bgra"), include_bytes!("../assets/icons/corex-deepseek.bgra"),
 ];
 static SUITE_ICON: &[u8] = include_bytes!("../assets/icons/suite.bgra");
 
 #[derive(Clone, Copy, PartialEq)]
-enum Act { Gh(usize), Dl(usize), Pin(usize), More(usize), Min, Max, Close }
-enum E { H(&'static str, i32), I(usize, i32, i32) }
+enum Dlg { Install(usize), Uninstall(usize), Info(usize), License }
+#[derive(Clone, Copy, PartialEq)]
+enum Act { Gh(usize), Dl(usize), Pin(usize), More(usize), Min, Max, Close, MenuItem(u8), Scrim, DlgOk, DlgCancel, License }
+enum E { H(&'static str, i32), I(usize, i32, i32), Footer(i32) }
 #[derive(Default)]
-struct St { scroll: i32, query: String, ph: bool, pins: Vec<usize>, hits: Vec<(RECT, Act)>, hover: Option<Act>, edit: isize, brush: isize, fonts: [isize; 6] }
+struct St { scroll: i32, query: String, ph: bool, pins: Vec<usize>, hits: Vec<(RECT, Act)>, hover: Option<Act>, edit: isize, brush: isize, fonts: [isize; 6], menu: Option<(usize, RECT)>, dlg: Option<Dlg> }
 thread_local! { static ST: RefCell<St> = RefCell::new(St::default()); static SC: Cell<i32> = Cell::new(100); static BASE: Cell<i32> = Cell::new(100); static ZOOM: Cell<i32> = Cell::new(100); static BB: Cell<(isize, isize, i32, i32)> = Cell::new((0, 0, 0, 0)); static BGC: Cell<(isize, isize)> = Cell::new((0, 0)); static ICACHE: RefCell<HashMap<(usize, i32), isize>> = RefCell::new(HashMap::new()); }
 const Z: AtomicU8 = AtomicU8::new(0);
 static STATE: [AtomicU8; APPS.len()] = [Z; APPS.len()]; // 0 idle · 1 downloading · 2 installing · 3 failed
@@ -319,7 +320,8 @@ fn layout(s: &St, cw: i32) -> (Vec<E>, i32) {
         for (n, &k) in ids.iter().enumerate() { v.push(E::I(k, m + (n as i32 % nc) * iw, y + (n as i32 / nc) * step)); }
         y += ((ids.len() as i32 + nc - 1) / nc) * step + sc(14);
     }
-    (v, y + sc(10))
+    v.push(E::Footer(y));
+    (v, y + sc(130))
 }
 fn pins_path() -> PathBuf { env("APPDATA").join("CorexSuite").join("pins.txt") }
 fn save_pins(p: &[usize]) { let path = pins_path(); let _ = std::fs::create_dir_all(path.parent().unwrap()); let _ = std::fs::write(path, p.iter().map(|&i| APPS[i].name).collect::<Vec<_>>().join("\n")); }
@@ -396,9 +398,35 @@ unsafe fn draw_icon(h: HDC, id: usize, x: i32, y: i32, px: i32) -> bool {
     AlphaBlend(h, x, y, px, px, m, 0, 0, px, px, BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: 1 });
     SelectObject(m, old); DeleteDC(m); true
 }
+// Darkens an area (alpha 0-255) behind a dialog.
+unsafe fn dim(h: HDC, rc: &RECT, alpha: u8) {
+    let m = CreateCompatibleDC(h); let b = CreateCompatibleBitmap(h, 1, 1); let o = SelectObject(m, b);
+    fill(m, &r(0, 0, 1, 1), rgb(8, 6, 6));
+    AlphaBlend(h, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, m, 0, 0, 1, 1, BLENDFUNCTION { BlendOp: 0, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: 0 });
+    SelectObject(m, o); DeleteObject(b); DeleteDC(m);
+}
+fn menu_items(k: usize) -> Vec<(u8, &'static str)> {
+    let a = &APPS[k]; let mut v = vec![(2u8, "Source code"), (3, "Corex Institut website"), (1, "Copy download link")];
+    if !a.more.is_empty() { v.push((4, "More info")); }
+    if !matches!(a.kind, Kind::Store | Kind::Web) { v.push((6, "Set location…")); }
+    if install_dir(a).exists() { v.push((5, "Uninstall")); }
+    v
+}
+// (title, body, main button, has a Cancel button, dangerous action)
+fn dlg_text(d: Dlg) -> (String, String, &'static str, bool, bool) {
+    match d {
+        Dlg::Install(k) => { let a = &APPS[k];
+            let how = if a.kind == Kind::Setup { "The installer will be downloaded and then launched. You finish the setup yourself." } else { "The app will be downloaded, installed in AppData and added to the Start menu." };
+            (format!("Install {}?", a.name), format!("{}\n\nVersion {}", how, a.ver), "INSTALL", true, false) }
+        Dlg::Uninstall(k) => (format!("Uninstall {}?", APPS[k].name), "This removes the files Corex Suite installed for this app, and its Start menu shortcut.".into(), "UNINSTALL", true, true),
+        Dlg::Info(k) => (APPS[k].name.to_string(), APPS[k].more.to_string(), "CLOSE", false, false),
+        Dlg::License => ("License".into(), LICENSE_TEXT.into(), "CLOSE", false, false),
+    }
+}
 unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
     let (ents, pins, hover, scroll, f) = ST.with(|s| { let s = s.borrow(); (layout(&s, cw).0, s.pins.clone(), s.hover, s.scroll, s.fonts) });
     let mut hits: Vec<(RECT, Act)> = vec![];
+    let (menu, dlg) = ST.with(|s| { let s = s.borrow(); (s.menu, s.dlg) });
     let bgd = BGC.with(|c| c.get().0);
     if bgd != 0 { BitBlt(h, 0, 0, cw, ch, bgd as HDC, 0, 0, SRCCOPY); } else { fill(h, &r(0, 0, cw, ch), BG); }
     SetBkMode(h, TRANSPARENT as i32);
@@ -407,9 +435,17 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
     let (m, ih, cwid, gap) = (sc(20), sc(148), sc(310), sc(16));
     let nc = cols(cw); let iw = (cw - 2 * m + gap) / nc; let bw = iw - gap;
     let pal = [rgb(222, 108, 52), rgb(196, 72, 92), rgb(208, 144, 48), rgb(150, 86, 164), rgb(62, 148, 134), rgb(100, 124, 206)];
-    if ents.is_empty() { txt(h, "No apps found.", r(m, top() + sc(20), cw, top() + sc(50)), f[0], MUTE, DT_SINGLELINE); }
+    if ents.len() <= 1 { txt(h, "No apps found.", r(m, top() + sc(20), cw, top() + sc(50)), f[0], MUTE, DT_SINGLELINE); }
     for e in &ents {
         match *e {
+            E::Footer(y) => {
+                let y = top() + y - scroll; if y + sc(130) < top() || y > ch { continue; }
+                fill(h, &r(m, y + sc(10), cw - m, y + sc(11)), LINE);
+                let lr = r(cw / 2 - sc(110), y + sc(34), cw / 2 + sc(110), y + sc(66));
+                txt(h, "LICENSE", lr, f[2], if hover == Some(Act::License) { rgb(255, 196, 125) } else { ACCENT }, CV | DT_CENTER);
+                txt(h, FOOTER_TEXT, r(m, y + sc(70), cw - m, y + sc(94)), f[1], MUTE, CV | DT_CENTER);
+                hits.push((lr, Act::License));
+            }
             E::H(t, y) => {
                 let y = top() + y - scroll; if y + sc(44) < top() || y > ch { continue; }
                 fill(h, &r(m, y + sc(5), m + sc(4), y + sc(23)), ACCENT);
@@ -476,6 +512,49 @@ unsafe fn draw(h: HDC, cw: i32, ch: i32, zoomed: bool) {
             _ => { line(h, c, cx - d, cy - d, cx + d + 1, cy + d + 1); line(h, c, cx + d, cy - d, cx - d - 1, cy + d + 1); }
         }
     }
+    // popups in the app's own style (menu + dialogs), drawn on top of everything
+    let mut over: Vec<(RECT, Act)> = vec![];
+    if let Some((mk, anchor)) = menu {
+        let items = menu_items(mk);
+        let (mw, row, pad) = (sc(250), sc(32), sc(6)); let mh = items.len() as i32 * row + 2 * pad;
+        let mx = anchor.left.min(cw - sc(12) - mw).max(sc(8));
+        let my = if anchor.bottom + sc(6) + mh > ch - sc(8) { anchor.top - sc(6) - mh } else { anchor.bottom + sc(6) };
+        rrect(h, &r(mx, my, mx + mw, my + mh), rgb(33, 28, 28), rgb(88, 72, 62), sc(12));
+        for (n, (id, lb)) in items.iter().enumerate() {
+            let ir = r(mx + pad, my + pad + n as i32 * row, mx + mw - pad, my + pad + (n as i32 + 1) * row);
+            let act = Act::MenuItem(*id);
+            if hover == Some(act) { rrect(h, &ir, rgb(62, 49, 42), rgb(62, 49, 42), sc(8)); }
+            txt(h, lb, r(ir.left + sc(12), ir.top, ir.right - sc(8), ir.bottom), f[0], if *id == 5 { rgb(255, 128, 112) } else { TEXT }, CV);
+            over.push((ir, act));
+        }
+        over.push((r(0, top(), cw, ch), Act::Scrim));
+    }
+    if let Some(d) = dlg {
+        dim(h, &r(0, top(), cw, ch), 160);
+        let (title, body, ok, confirm, danger) = dlg_text(d);
+        let dw = (if d == Dlg::License { sc(680) } else { sc(540) }).min(cw - sc(40));
+        let inner = dw - sc(56);
+        let bh = measure(h, &body, inner, f[0]).min((ch - top() - sc(230)).max(sc(60)));
+        let dh = sc(24) + sc(30) + sc(16) + bh + sc(26) + sc(36) + sc(24);
+        let dx = (cw - dw) / 2; let dy = top() + ((ch - top() - dh) / 2).max(sc(12));
+        rrect(h, &r(dx, dy, dx + dw, dy + dh), rgb(28, 23, 23), rgb(96, 78, 66), sc(16));
+        fill(h, &r(dx + sc(28), dy + sc(30), dx + sc(32), dy + sc(48)), ACCENT);
+        txt(h, &title, r(dx + sc(42), dy + sc(24), dx + dw - sc(28), dy + sc(54)), f[2], TEXT, CV | DT_END_ELLIPSIS);
+        txt(h, &body, r(dx + sc(28), dy + sc(70), dx + dw - sc(28), dy + sc(70) + bh), f[0], rgb(222, 212, 204), DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS);
+        let by = dy + dh - sc(24) - sc(36);
+        let okr = r(dx + dw - sc(28) - sc(130), by, dx + dw - sc(28), by + sc(36));
+        let hov = hover == Some(Act::DlgOk);
+        let okc = if danger { if hov { rgb(255, 150, 134) } else { rgb(240, 110, 96) } } else if hov { rgb(255, 196, 125) } else { ACCENT };
+        rrect(h, &okr, okc, okc, sc(9)); txt(h, ok, okr, f[3], rgb(30, 18, 8), CV | DT_CENTER);
+        over.push((okr, Act::DlgOk));
+        if confirm {
+            let cr = r(okr.left - sc(10) - sc(120), by, okr.left - sc(10), by + sc(36));
+            rrect(h, &cr, rgb(38, 32, 32), if hover == Some(Act::DlgCancel) { rgb(140, 118, 104) } else { LINE }, sc(9));
+            txt(h, "CANCEL", cr, f[3], TEXT, CV | DT_CENTER); over.push((cr, Act::DlgCancel));
+        }
+        over.push((r(0, top(), cw, ch), Act::Scrim));
+    }
+    if !over.is_empty() { over.extend(hits); hits = over; }
     if !zoomed { frame(h, &r(0, 0, cw, ch), rgb(74, 60, 52)); }
     ST.with(|s| s.borrow_mut().hits = hits);
 }
@@ -522,7 +601,7 @@ unsafe fn zoom(hw: HWND, z: i32) {
     let z = z.clamp(60, 200); let old = ZOOM.with(|c| c.get()); if z == old { return; }
     ZOOM.with(|c| c.set(z)); SC.with(|c| c.set(BASE.with(|b| b.get()) * z / 100));
     let nf = make_fonts();
-    let (of, e) = ST.with(|s| { let mut s = s.borrow_mut(); s.scroll = s.scroll * z / old; let o = s.fonts; s.fonts = nf; (o, s.edit) });
+    let (of, e) = ST.with(|s| { let mut s = s.borrow_mut(); s.scroll = s.scroll * z / old; s.menu = None; let o = s.fonts; s.fonts = nf; (o, s.edit) });
     SendMessageW(e as HWND, WM_SETFONT, nf[0] as usize, 1);
     for f in of { DeleteObject(f as HGDIOBJ); }
     clear_icons();
@@ -573,6 +652,15 @@ unsafe fn copy(hw: HWND, t: &str) {
         CloseClipboard();
     }
 }
+unsafe fn set_edit_visible(v: bool) { let e = ST.with(|s| s.borrow().edit); if e != 0 { ShowWindow(e as HWND, if v { SW_SHOW } else { SW_HIDE }); } }
+unsafe fn open_dlg(hw: HWND, d: Dlg) {
+    ST.with(|s| { let mut s = s.borrow_mut(); s.dlg = Some(d); s.menu = None; s.hover = None; });
+    set_edit_visible(false); SetFocus(hw); InvalidateRect(hw, null(), 0);
+}
+unsafe fn close_overlay(hw: HWND) {
+    ST.with(|s| { let mut s = s.borrow_mut(); s.dlg = None; s.menu = None; s.hover = None; });
+    set_edit_visible(true); InvalidateRect(hw, null(), 0);
+}
 unsafe fn click(hw: HWND, act: Act) {
     match act {
         Act::Min => { ShowWindow(hw, SW_MINIMIZE); }
@@ -582,11 +670,7 @@ unsafe fn click(hw: HWND, act: Act) {
         Act::Dl(k) => {
             let a = &APPS[k];
             if matches!(STATE[k].load(Relaxed), 1 | 2) { return; }
-            if matches!(a.kind, Kind::Setup | Kind::Zip | Kind::Exe) && INST.load(Relaxed) >> k & 1 == 0 {
-                let how = if a.kind == Kind::Setup { "The installer will be downloaded and then launched." } else { "The app will be downloaded, installed in AppData and added to the Start menu." };
-                let msg = wz(&format!("Install {} {}?\n\n{}", a.name, a.ver, how));
-                if MessageBoxW(hw, msg.as_ptr(), wz("Corex Suite").as_ptr(), 0x24) != 6 { return; }
-            }
+            if matches!(a.kind, Kind::Setup | Kind::Zip | Kind::Exe) && INST.load(Relaxed) >> k & 1 == 0 { open_dlg(hw, Dlg::Install(k)); return; }
             action(k); InvalidateRect(hw, null(), 0);
         }
         Act::Pin(k) => { ST.with(|s| { let mut s = s.borrow_mut();
@@ -594,22 +678,27 @@ unsafe fn click(hw: HWND, act: Act) {
             save_pins(&s.pins); }); relayout(hw); }
         Act::More(k) => {
             let Some(b) = ST.with(|s| s.borrow().hits.iter().find(|(_, a)| *a == Act::More(k)).map(|(b, _)| *b)) else { return };
-            let a = &APPS[k]; let installed = install_dir(a).exists();
-            let hm = CreatePopupMenu();
-            let mut items = vec![(1usize, "Copy download link"), (2, "Source code"), (3, "Corex Institut website")];
-            if !a.more.is_empty() { items.push((4, "More info")); }
-            if installed { items.push((5, "Uninstall")); }
-            if !matches!(a.kind, Kind::Store | Kind::Web) { items.push((6, "Set location…")); }
-            for (id, t) in items { let w = wz(t); AppendMenuW(hm, MF_STRING, id, w.as_ptr()); }
-            let mut p = POINT { x: b.left, y: b.bottom }; ClientToScreen(hw, &mut p);
-            let cmd = TrackPopupMenu(hm, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, 0, hw, null());
-            DestroyMenu(hm);
-            match cmd {
+            ST.with(|s| { let mut s = s.borrow_mut(); s.menu = Some((k, b)); s.hover = None; });
+            InvalidateRect(hw, null(), 0);
+        }
+        Act::MenuItem(id) => {
+            let Some((k, _)) = ST.with(|s| s.borrow().menu) else { return };
+            let a = &APPS[k];
+            ST.with(|s| s.borrow_mut().menu = None); InvalidateRect(hw, null(), 0);
+            match id {
                 1 => copy(hw, a.dl), 2 => open(a.gh), 3 => open(SITE),
-                4 => { MessageBoxW(hw, wz(a.more).as_ptr(), wz(a.name).as_ptr(), 0x40); }
-                5 => if MessageBoxW(hw, wz(&format!("Uninstall {}?", a.name)).as_ptr(), wz("Corex Suite").as_ptr(), 0x24) == 6 {
-                    let _ = std::fs::remove_dir_all(install_dir(a)); let _ = std::fs::remove_file(lnk_path(a)); refresh(); InvalidateRect(hw, null(), 0); },
+                4 => open_dlg(hw, Dlg::Info(k)), 5 => open_dlg(hw, Dlg::Uninstall(k)),
                 6 => { if let Some(p) = pick_exe(hw) { save_manual(a.name, p); rescan(); } }
+                _ => {}
+            }
+        }
+        Act::License => open_dlg(hw, Dlg::License),
+        Act::Scrim | Act::DlgCancel => close_overlay(hw),
+        Act::DlgOk => {
+            let d = ST.with(|s| s.borrow().dlg); close_overlay(hw);
+            match d {
+                Some(Dlg::Install(k)) => action(k),
+                Some(Dlg::Uninstall(k)) => { let a = &APPS[k]; let _ = std::fs::remove_dir_all(install_dir(a)); let _ = std::fs::remove_file(lnk_path(a)); refresh(); }
                 _ => {}
             }
         }
@@ -624,10 +713,15 @@ unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_DESTROY => { PostQuitMessage(0); 0 }
         WM_ERASEBKGND => 1,
         WM_PAINT => { paint(hw); 0 }
-        WM_SIZE => { round(hw); relayout(hw); 0 }
+        WM_SIZE => { ST.with(|s| s.borrow_mut().menu = None); round(hw); relayout(hw); 0 }
         WM_ACTIVATEAPP => { if wp != 0 { rescan(); } 0 }
         WM_KEYDOWN if GetKeyState(0x11) < 0 => {
             match wp as u32 { 0xBB | 0x6B => zoom_by(hw, 10), 0xBD | 0x6D => zoom_by(hw, -10), 0x30 | 0x60 => zoom(hw, 100), 0x46 => { SetFocus(ST.with(|s| s.borrow().edit) as HWND); } _ => {} }
+            0
+        }
+        WM_KEYDOWN if wp == 0x1B || wp == 0x0D => { // Esc closes a popup, Enter confirms a dialog
+            let (menu, dlg) = ST.with(|s| { let s = s.borrow(); (s.menu.is_some(), s.dlg) });
+            if wp == 0x0D && dlg.is_some() { click(hw, Act::DlgOk); } else if menu || dlg.is_some() { close_overlay(hw); }
             0
         }
         WM_APP => { InvalidateRect(hw, null(), 0); 0 }
@@ -657,6 +751,7 @@ unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_NCMOUSEMOVE => { clear_hover(hw); DefWindowProcW(hw, m, wp, lp) }
         0x02A3 => { clear_hover(hw); 0 } // WM_MOUSELEAVE
         WM_MOUSEWHEEL => {
+            if ST.with(|s| { let s = s.borrow(); s.menu.is_some() || s.dlg.is_some() }) { return 0; }
             let d = ((wp >> 16) & 0xffff) as i16 as i32;
             if wp & 0x0008 != 0 { zoom_by(hw, if d > 0 { 10 } else { -10 }); return 0; } // Ctrl + mouse wheel = zoom
             let before = ST.with(|s| s.borrow().scroll);
@@ -678,7 +773,7 @@ unsafe extern "system" fn wndproc(hw: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             if let Some(o) = old { inval_act(hw, o); inval_act(hw, a); }
             0
         }
-        WM_SETCURSOR if (lp & 0xffff) as u32 == HTCLIENT && ST.with(|s| s.borrow().hover.is_some()) => { SetCursor(LoadCursorW(null_mut(), IDC_HAND)); 1 }
+        WM_SETCURSOR if (lp & 0xffff) as u32 == HTCLIENT && ST.with(|s| matches!(s.borrow().hover, Some(a) if a != Act::Scrim)) => { SetCursor(LoadCursorW(null_mut(), IDC_HAND)); 1 }
         WM_LBUTTONDOWN => { SetFocus(hw); if let Some(a) = hit_at(lx, ly) { click(hw, a); } 0 }
         WM_COMMAND if (wp & 0xffff) == 100 => {
             let (e, ph) = ST.with(|s| { let s = s.borrow(); (s.edit, s.ph) });
